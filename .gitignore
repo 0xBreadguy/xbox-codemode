@@ -9,3 +9,5 @@ coverage/
 .env
 .env.*
 !.env.example
+packages/cli/README.md
+packages/cli/LICENSE

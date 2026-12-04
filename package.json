@@ -15,7 +15,7 @@
     "build": "pnpm --filter @xbox-codemode/core build && pnpm --filter @xbox-codemode/providers build && pnpm --filter @xbox-codemode/sandbox-quickjs build && pnpm --filter xbox-codemode build",
     "typecheck": "pnpm -r run typecheck",
     "test": "vitest run",
-    "check:core-neutral": "node -e \"const os=require('os'),path=require('path'),cp=require('child_process');const out=path.join(os.tmpdir(),'xbox-codemode-neutral');for(const e of ['packages/core/src/index.ts','packages/providers/src/index.ts']){cp.execFileSync(process.platform==='win32'?'npx.cmd':'npx',['esbuild',e,'--bundle','--platform=neutral','--format=esm','--main-fields=module,main','--outfile='+out+'-'+path.basename(path.dirname(path.dirname(e)))+'.mjs'],{stdio:'inherit'})}\"",
+    "check:core-neutral": "node --input-type=module -e \"import { build } from 'esbuild'; for (const entry of ['packages/core/src/index.ts', 'packages/providers/src/index.ts']) { await build({ entryPoints: [entry], bundle: true, platform: 'neutral', format: 'esm', mainFields: ['module', 'main'], write: false }); } console.log('Neutral bundle check passed.');\"",
     "check:worker-dry-run": "pnpm --filter @xbox-codemode/worker run dry-run"
   },
   "devDependencies": {

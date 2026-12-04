@@ -18,7 +18,7 @@ import {
   type XboxErrorEnvelope,
 } from "@xbox-codemode/core";
 import { locateAndInspectGameConfig } from "./game-config.js";
-import { resolveExecutable } from "./xbox-cli.js";
+import { resolveExecutable, type ExecFileRunner } from "./xbox-cli.js";
 
 const execFileAsync = promisify(execFile);
 
@@ -35,6 +35,7 @@ export interface GdkLocalProviderOptions {
   docsDir?: string;
   samplesDir?: string;
   xberrorPath?: string;
+  execRunner?: ExecFileRunner;
   workspaceRoot?: string;
   confidentiality: EnvSummary["confidentiality"];
 }
@@ -77,7 +78,9 @@ export class GdkLocalProvider implements GdkProvider {
       process.env.XBOX_CODEMODE_XBERROR_PATH ??
       process.env.XBOX_MCP_XBERROR_PATH ??
       (this.root ? findXbErrorInRoot(this.root) : undefined);
-    this.xberrorBinary = resolveExecutable(xberrorCandidate, "xberror");
+    this.xberrorBinary = opts.execRunner
+      ? (xberrorCandidate ?? "xberror")
+      : resolveExecutable(xberrorCandidate, "xberror");
   }
 
   getStatus(): EnvSummary["gdk"] {
@@ -369,8 +372,11 @@ export class GdkLocalProvider implements GdkProvider {
 
     if (this.xberrorBinary) {
       try {
-        const { stdout } = await execFileAsync(this.xberrorBinary, [norm.hex], {
-          shell: false,
+        const runner =
+          this.opts.execRunner ??
+          ((file: string, args: string[], options: { timeout: number; maxBuffer: number; windowsHide: boolean }) =>
+            execFileAsync(file, args, { ...options, shell: false }));
+        const { stdout } = await runner(this.xberrorBinary, [norm.hex], {
           timeout: 5_000,
           maxBuffer: 256 * 1024,
           windowsHide: true,

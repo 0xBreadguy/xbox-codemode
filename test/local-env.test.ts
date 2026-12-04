@@ -1,6 +1,8 @@
+import { execFile } from "node:child_process";
 import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { promisify } from "node:util";
 import { strToU8, zipSync } from "fflate";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { XboxCatalog } from "@xbox-codemode/core";
@@ -9,8 +11,11 @@ import {
   parseMicrosoftGameConfig,
   PlayFabHttpProvider,
   XboxCliProvider,
+  type ExecFileRunner,
 } from "@xbox-codemode/providers/node";
 import { runProjectInit } from "../packages/cli/src/init.js";
+
+const execFileAsync = promisify(execFile);
 
 describe("Local GDK, Xbox CLI & PlayFab broker", () => {
   const catalog = new XboxCatalog();
@@ -19,6 +24,8 @@ describe("Local GDK, Xbox CLI & PlayFab broker", () => {
   let fakeBinDir: string;
   let fakeXboxPath: string;
   let fakeXbErrorPath: string;
+  let xboxExecRunner: ExecFileRunner | undefined;
+  let xbErrorExecRunner: ExecFileRunner | undefined;
 
   beforeAll(() => {
     fixtureRoot = mkdtempSync(join(tmpdir(), "xbox-mcp-test-"));
@@ -84,8 +91,9 @@ if (code.toUpperCase() === "0X8015DC12") {
 `,
     );
     if (process.platform === "win32") {
-      fakeXbErrorPath = join(fakeBinDir, "xberror.cmd");
-      writeFileSync(fakeXbErrorPath, `@echo off\r\n"${process.execPath}" "${xbErrorScript}" %*\r\n`);
+      fakeXbErrorPath = xbErrorScript;
+      xbErrorExecRunner = (_file, args, options) =>
+        execFileAsync(process.execPath, [xbErrorScript, ...args], { ...options, shell: false });
     } else {
       fakeXbErrorPath = join(fakeBinDir, "xberror");
       writeFileSync(fakeXbErrorPath, `#!/bin/sh\nexec "${process.execPath}" "${xbErrorScript}" "$@"\n`);
@@ -121,8 +129,9 @@ process.exit(2);
 `,
     );
     if (process.platform === "win32") {
-      fakeXboxPath = join(fakeBinDir, "xbox.cmd");
-      writeFileSync(fakeXboxPath, `@echo off\r\n"${process.execPath}" "${xboxScript}" %*\r\n`);
+      fakeXboxPath = xboxScript;
+      xboxExecRunner = (_file, args, options) =>
+        execFileAsync(process.execPath, [xboxScript, ...args], { ...options, shell: false });
     } else {
       fakeXboxPath = join(fakeBinDir, "xbox");
       writeFileSync(fakeXboxPath, `#!/bin/sh\nexec "${process.execPath}" "${xboxScript}" "$@"\n`);
@@ -140,6 +149,7 @@ process.exit(2);
       gameDkRoot,
       pinnedEdition: "261000",
       xberrorPath: fakeXbErrorPath,
+      execRunner: xbErrorExecRunner,
       confidentiality: "public-only",
     });
 
@@ -199,6 +209,7 @@ process.exit(2);
       gameDkRoot,
       pinnedEdition: "261000",
       xberrorPath: fakeXbErrorPath,
+      execRunner: xbErrorExecRunner,
       confidentiality: "public-only",
     });
 
@@ -221,6 +232,7 @@ process.exit(2);
       catalog,
       allowWrites: false,
       binaryPath: fakeXboxPath,
+      execRunner: xboxExecRunner,
     });
 
     const auth = (await cli.status()) as Record<string, unknown>;

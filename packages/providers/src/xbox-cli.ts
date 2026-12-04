@@ -18,23 +18,36 @@ import type { PlayFabCliDelegator } from "./playfab-http.js";
 
 const execFileAsync = promisify(execFile);
 
+export type ExecFileRunner = (
+  file: string,
+  args: string[],
+  options: { timeout: number; maxBuffer: number; windowsHide: boolean; env?: NodeJS.ProcessEnv },
+) => Promise<{ stdout: string; stderr: string }>;
+
 export interface XboxCliProviderOptions {
   catalog: XboxCatalog;
   allowWrites: boolean;
   binaryPath?: string;
   timeoutMs?: number;
+  execRunner?: ExecFileRunner;
 }
 
 export class XboxCliProvider implements IXboxCliProvider, PlayFabCliDelegator {
   private readonly binary: string | null;
   private readonly timeoutMs: number;
+  private readonly execRunner: ExecFileRunner;
 
   constructor(private readonly opts: XboxCliProviderOptions) {
-    this.binary = resolveExecutable(
-      opts.binaryPath ?? process.env.XBOX_CODEMODE_CLI_PATH ?? process.env.XBOX_MCP_CLI_PATH,
-      "xbox",
-    );
+    this.binary = opts.execRunner
+      ? (opts.binaryPath ?? "xbox")
+      : resolveExecutable(
+          opts.binaryPath ?? process.env.XBOX_CODEMODE_CLI_PATH ?? process.env.XBOX_MCP_CLI_PATH,
+          "xbox",
+        );
     this.timeoutMs = opts.timeoutMs ?? 20_000;
+    this.execRunner =
+      opts.execRunner ??
+      ((file, args, options) => execFileAsync(file, args, { ...options, shell: false }));
   }
 
   isAvailable(): boolean {
@@ -139,8 +152,7 @@ export class XboxCliProvider implements IXboxCliProvider, PlayFabCliDelegator {
     }
 
     try {
-      const result = await execFileAsync(this.binary, argv, {
-        shell: false,
+      const result = await this.execRunner(this.binary, argv, {
         timeout: this.timeoutMs,
         maxBuffer: 4 * 1024 * 1024,
         windowsHide: true,
@@ -217,7 +229,7 @@ export function resolveExecutable(explicitPath: string | undefined, baseName: st
 
   const pathEnv = process.env.PATH ?? "";
   const isWin = process.platform === "win32";
-  const exts = isWin ? [".exe", ".cmd", ".bat", ""] : [""];
+  const exts = isWin ? [".exe"] : [""];
 
   for (const dir of pathEnv.split(delimiter)) {
     if (!dir) continue;

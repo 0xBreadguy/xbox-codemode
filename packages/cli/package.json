@@ -13,7 +13,7 @@
   "bin": {
     "xbox-codemode": "./dist/cli.js"
   },
-  "files": ["dist"],
+  "files": ["dist", "README.md", "LICENSE"],
   "publishConfig": {
     "access": "public"
   },
