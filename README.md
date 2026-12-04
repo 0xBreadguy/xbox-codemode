@@ -9,6 +9,7 @@ __   ______   _____   __    _____ ___  ____  _____ __  __  ___  ____  _____
 
 # xbox-codemode
 
+[![npm version](https://img.shields.io/npm/v/xbox-codemode.svg)](https://www.npmjs.com/package/xbox-codemode)
 [![License: MIT](https://img.shields.io/badge/license-MIT-green.svg)](./LICENSE)
 [![TypeScript](https://img.shields.io/badge/TypeScript-5.8-blue.svg)](https://www.typescriptlang.org/)
 [![CI](https://github.com/0xBreadguy/xbox-codemode/actions/workflows/ci.yml/badge.svg)](https://github.com/0xBreadguy/xbox-codemode/actions/workflows/ci.yml)
@@ -61,43 +62,51 @@ worker/             Standalone BYO Cloudflare Worker (Free-tier Lite Mode defaul
 
 ## Quick start (local-first stdio)
 
-### From source (before npm publish)
-
-Requires Node.js 20+ and pnpm:
+Requires Node.js 20+. No clone, no build step, no native C++ addons:
 
 ```bash
-git clone https://github.com/0xBreadguy/xbox-codemode.git
-cd xbox-codemode
-pnpm install
-pnpm run build
-
 # Check what's detected on your machine (PlayFab, xbox CLI, %GameDK%, MicrosoftGame.config, NDA policy)
-node packages/cli/dist/cli.js doctor
+npx -y xbox-codemode doctor
 
 # Bootstrap AGENTS.md + .vscode/mcp.json inside your GDK game repo (add --dry-run to preview)
-node packages/cli/dist/cli.js init --client vscode
+npx -y xbox-codemode init --client vscode
 
-# Or print config snippets for Claude Code, Cursor, VS Code, or Codex
-node packages/cli/dist/cli.js setup --client claude
+# Or print copy-paste config snippets for Claude Code, Cursor, VS Code, or Codex
+npx -y xbox-codemode setup --client claude
 ```
 
-Once published to npm, the same commands work directly via `npx -y xbox-codemode`.
-
-#### Example: Claude Code
+#### Claude Code
 
 ```bash
-claude mcp add xbox-codemode -- node /path/to/xbox-codemode/packages/cli/dist/cli.js
+claude mcp add xbox-codemode -- npx -y xbox-codemode
 ```
 
-#### Example: `.vscode/mcp.json` or `.cursor/mcp.json`
+#### VS Code (`.vscode/mcp.json`)
 
 ```json
 {
   "servers": {
     "xbox-codemode": {
       "type": "stdio",
-      "command": "node",
-      "args": ["/path/to/xbox-codemode/packages/cli/dist/cli.js"],
+      "command": "npx",
+      "args": ["-y", "xbox-codemode"],
+      "env": {
+        "PLAYFAB_TITLE_ID": "YOUR_TITLE_ID",
+        "XBOX_CODEMODE_GDK_EDITION": "261000"
+      }
+    }
+  }
+}
+```
+
+#### Cursor (`.cursor/mcp.json`)
+
+```json
+{
+  "mcpServers": {
+    "xbox-codemode": {
+      "command": "npx",
+      "args": ["-y", "xbox-codemode"],
       "env": {
         "PLAYFAB_TITLE_ID": "YOUR_TITLE_ID",
         "XBOX_CODEMODE_GDK_EDITION": "261000"
