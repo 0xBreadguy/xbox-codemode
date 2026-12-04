@@ -1,5 +1,5 @@
 import { execFile } from "node:child_process";
-import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
@@ -11,6 +11,7 @@ import {
   parseMicrosoftGameConfig,
   PlayFabHttpProvider,
   XboxCliProvider,
+  XboxDocsProvider,
   type ExecFileRunner,
 } from "@xbox-codemode/providers/node";
 import { runProjectInit } from "../packages/cli/src/init.js";
@@ -41,6 +42,14 @@ describe("Local GDK, Xbox CLI & PlayFab broker", () => {
     mkdirSync(xboxInc, { recursive: true });
     mkdirSync(docDir, { recursive: true });
     mkdirSync(join(gameDkRoot, "251000", "windows", "include"), { recursive: true });
+    writeFileSync(
+      join(gameDkRoot, "251000", "windows", "include", "XUser.h"),
+      [
+        "#pragma once",
+        "/// Legacy 251000 signature.",
+        "STDAPI XUserAddAsync(XAsyncBlock* async);",
+      ].join("\n"),
+    );
 
     writeFileSync(
       join(pcInc, "XUser.h"),
@@ -167,9 +176,40 @@ process.exit(2);
     const consoleOnPc = await gdk.findHeaders({ symbol: "XConsoleOnlyTelemetryStart", platform: "pc" });
     expect(consoleOnPc).toHaveLength(0);
 
-    const consoleOnXbox = await gdk.findHeaders({ symbol: "XConsoleOnlyTelemetryStart", platform: "xbox" });
+    // GDKX console headers (xbox/include) MUST be blocked in public-only mode!
+    await expect(gdk.findHeaders({ symbol: "XConsoleOnlyTelemetryStart", platform: "xbox" })).rejects.toMatchObject({
+      code: "GDKX_CONFIDENTIAL_BLOCKED",
+    });
+
+    // Only accessible when private GDKX confidentiality is explicitly enabled
+    const gdkPrivate = new GdkLocalProvider({
+      catalog,
+      gameDkRoot,
+      pinnedEdition: "261000",
+      xberrorPath: fakeXbErrorPath,
+      execRunner: xbErrorExecRunner,
+      confidentiality: "private-enabled",
+    });
+    const consoleOnXbox = await gdkPrivate.findHeaders({ symbol: "XConsoleOnlyTelemetryStart", platform: "xbox" });
     expect(consoleOnXbox).toHaveLength(1);
     expect(consoleOnXbox[0]?.file).toBe("XConsoleOnly.h");
+
+    // Edition diffing across 251000 -> 261000
+    const diff = await gdk.diffHeaders({ symbol: "XUserAddAsync", from: "251000", to: "261000", platform: "pc" });
+    expect(diff.status).toBe("changed");
+    expect(diff.fromDecls[0]?.signature).not.toContain("XUserAddOptions");
+    expect(diff.toDecls[0]?.signature).toContain("XUserAddOptions");
+
+    // PC vs Xbox console header parity check (requires private-enabled for xbox side)
+    const parity = await gdkPrivate.headerParity({
+      symbols: ["XUserAddAsync", "XConsoleOnlyTelemetryStart", "NonExistentApi"],
+      edition: "261000",
+    });
+    expect(parity).toEqual([
+      expect.objectContaining({ symbol: "XUserAddAsync", parity: "pc-only", pc: true, xbox: false }),
+      expect.objectContaining({ symbol: "XConsoleOnlyTelemetryStart", parity: "xbox-only", pc: false, xbox: true }),
+      expect.objectContaining({ symbol: "NonExistentApi", parity: "neither", pc: false, xbox: false }),
+    ]);
   });
 
   it("strictly enforces GDKX NDA permissioned-type filtering on zip offline docs", async () => {
@@ -254,6 +294,20 @@ process.exit(2);
       code: "INTERACTIVE_CLI_BLOCKED",
     });
 
+    // Reserved flags (local file smuggling / output redaction bypass) blocked
+    await expect(cli.call(["playfab", "api", "/Admin/GetTitleData", "--output", "terminal"])).rejects.toMatchObject({
+      source: "policy",
+      code: "RESERVED_CLI_FLAG",
+    });
+    await expect(cli.call(["playfab", "api", "/Admin/GetTitleData", "--body-file", "/etc/passwd"])).rejects.toMatchObject({
+      source: "policy",
+      code: "RESERVED_CLI_FLAG",
+    });
+    await expect(cli.call(["seller", "list", "--output=terminal"])).rejects.toMatchObject({
+      source: "policy",
+      code: "RESERVED_CLI_FLAG",
+    });
+
     // PlayFab Entra CLI delegation works for read ops
     const pfViaCli = new PlayFabHttpProvider({
       catalog,
@@ -322,6 +376,69 @@ process.exit(2);
     expect(paged.items).toEqual([{ Id: "1" }, { Id: "2" }, { Id: "3" }]);
     expect(paged.pagesFetched).toBe(2);
     expect(paged.more).toBe(false);
+
+    // Mid-page truncation explicitly sets more: true and preserves cursor
+    const cut = await pf.paginate({ path: "/Admin/GetAllSegments", maxPages: 5, maxItems: 1 });
+    expect(cut.items).toEqual([{ Id: "1" }]);
+    expect(cut.more).toBe(true);
+    expect(cut.truncatedInPage).toBe(true);
+    expect(cut.omittedFromLastPage).toBe(1);
+  });
+
+  it("auto-exchanges SecretKey for Title EntityToken host-side and blocks SessionTicket-only Client ops", async () => {
+    let tokenExchanges = 0;
+    let entityCalls = 0;
+
+    const mockFetch: typeof fetch = async (input, init) => {
+      const url = String(input);
+      const headers = (init?.headers ?? {}) as Record<string, string>;
+
+      if (url.endsWith("/Authentication/GetEntityToken")) {
+        expect(headers["X-SecretKey"]).toBe("host-secret-only");
+        tokenExchanges++;
+        return new Response(
+          JSON.stringify({ code: 200, data: { EntityToken: `exchanged-token-${tokenExchanges}` } }),
+          { status: 200 },
+        );
+      }
+
+      if (url.endsWith("/MultiplayerServer/ListBuildSummariesV2")) {
+        entityCalls++;
+        if (entityCalls === 1) {
+          expect(headers["X-EntityToken"]).toBe("exchanged-token-1");
+          // Simulate expired token -> should refresh once and succeed
+          return new Response(JSON.stringify({ errorMessage: "Expired token" }), { status: 401 });
+        }
+        expect(headers["X-EntityToken"]).toBe("exchanged-token-2");
+        expect(headers["X-SecretKey"]).toBeUndefined();
+        return new Response(JSON.stringify({ code: 200, data: { BuildSummaries: [{ BuildId: "b1" }] } }), {
+          status: 200,
+        });
+      }
+
+      return new Response("Not Found", { status: 404 });
+    };
+
+    const pf = new PlayFabHttpProvider({
+      catalog,
+      titleId: "AB12C",
+      secretKey: "host-secret-only",
+      allowWrites: false,
+      fetchImpl: mockFetch,
+    });
+
+    // SessionTicket-only client endpoint fails pre-flight with clear hint
+    await expect(pf.request({ path: "/Client/GetAccountInfo" })).rejects.toMatchObject({
+      source: "playfab",
+      code: "CLIENT_SESSION_TICKET_REQUIRED",
+    });
+
+    // Entity-only MultiplayerServer endpoint auto-exchanges SecretKey -> EntityToken and retries 401 once
+    const res = await pf.request({ path: "/MultiplayerServer/ListBuildSummariesV2" });
+    expect(res.transport).toBe("direct-entity");
+    expect(res.data).toEqual({ BuildSummaries: [{ BuildId: "b1" }] });
+    expect(tokenExchanges).toBe(2);
+    expect(entityCalls).toBe(2);
   });
 
   it("parses and validates MicrosoftGame.config and bootstraps a project via init", async () => {
@@ -361,16 +478,49 @@ process.exit(2);
       code: "PATH_ESCAPE_BLOCKED",
     });
 
-    // Clean XML without issues
+    // Auto-discovered symlink pointing outside workspace root is also blocked
+    const symlinkRepo = join(fixtureRoot, "symlink-game");
+    mkdirSync(symlinkRepo, { recursive: true });
+    if (process.platform !== "win32") {
+      symlinkSync(join(projectDir, "MicrosoftGame.config"), join(symlinkRepo, "MicrosoftGame.config"));
+      const symlinkGdk = new GdkLocalProvider({
+        catalog,
+        gameDkRoot,
+        pinnedEdition: "261000",
+        workspaceRoot: symlinkRepo,
+        confidentiality: "public-only",
+      });
+      await expect(symlinkGdk.gameConfig()).rejects.toMatchObject({
+        code: "PATH_ESCAPE_BLOCKED",
+      });
+    }
+
+    // Docs provider rejects cross-host prefix-spoofing redirect BEFORE following it
+    const docsWithEvilRedirect = new XboxDocsProvider({
+      catalog,
+      liveProxy: true,
+      fetchImpl: async () =>
+        new Response(null, {
+          status: 302,
+          headers: { Location: "https://docs.xbox.com.attacker.example/steal" },
+        }),
+    });
+    await expect(docsWithEvilRedirect.read("/index")).rejects.toMatchObject({
+      source: "docs",
+      code: "UNTRUSTED_REDIRECT",
+    });
+
+    // Clean XML with single-quoted attributes & valid 4-part version / 12-char StoreId / GUID SCID
     const cleanReport = parseMicrosoftGameConfig(
-      `<Game><Identity Name="A" Publisher="CN=B" Version="1.0.0.0" /><TitleId>75B12345</TitleId><MSAAppId>0000000040123456</MSAAppId><StoreId>9NBLGGH4NNS1</StoreId><ExecutableList><Executable Name="Game.exe" /></ExecutableList></Game>`,
+      `<Game><Identity Name='A' Publisher='CN=B' Version='1.0.0.0' /><TitleId>75B12345</TitleId><MSAAppId>0000000040123456</MSAAppId><StoreId>9NBLGGH4NNS1</StoreId><SCID>00000000-0000-0000-0000-000075b12345</SCID><ExecutableList><Executable Name='Game.exe' /></ExecutableList></Game>`,
       "MicrosoftGame.config",
     );
     expect(cleanReport.issues).toEqual([]);
 
-    // Project init dry-run then write then skip existing
+    // Project init dry-run then write then skip existing, plus Unreal + Claude .mcp.json detection
     const dry = await runProjectInit({ cwd: projectDir, client: "vscode", dryRun: true, gdk });
     expect(dry.edition).toBe("261000");
+    expect(dry.engine).toBe("cpp");
     expect(dry.solution).toBe("SampleGame.sln");
     expect(dry.titleId).toBe("75B12345");
     expect(dry.actions.every((a) => a.status === "would-write")).toBe(true);
@@ -380,5 +530,13 @@ process.exit(2);
 
     const skipped = await runProjectInit({ cwd: projectDir, client: "vscode", gdk });
     expect(skipped.actions.every((a) => a.status === "skipped-exists")).toBe(true);
+
+    const unrealDir = join(fixtureRoot, "unreal-game");
+    mkdirSync(unrealDir, { recursive: true });
+    writeFileSync(join(unrealDir, "MyUE5Game.uproject"), "{}");
+    const ueInit = await runProjectInit({ cwd: unrealDir, client: "claude", dryRun: true, gdk });
+    expect(ueInit.engine).toBe("unreal");
+    expect(ueInit.actions.map((a) => a.file)).toEqual(["AGENTS.md", ".mcp.json"]);
+    expect(ueInit.actions[0]?.content).toContain("RunUAT.bat BuildCookRun");
   });
 });

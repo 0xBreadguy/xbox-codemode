@@ -87,17 +87,26 @@ export class XboxCliProvider implements IXboxCliProvider, PlayFabCliDelegator {
     argv: string[],
     opts: { bodyFileJson?: Record<string, unknown> } = {},
   ): Promise<unknown> {
-    const validated = validateXboxCliArgs(argv, this.opts.allowWrites, (p) =>
-      this.opts.catalog.getPlayFabOp(p),
+    return this.callInternal(argv, opts, false);
+  }
+
+  private async callInternal(
+    argv: string[],
+    opts: { bodyFileJson?: Record<string, unknown> },
+    allowInternalBrokerFlags: boolean,
+  ): Promise<unknown> {
+    const validated = validateXboxCliArgs(
+      argv,
+      this.opts.allowWrites,
+      (p) => this.opts.catalog.getPlayFabOp(p),
+      { allowInternalBrokerFlags },
     );
     const isMeta = validated[0] === "--skill" || validated[0] === "--help" || validated[0] === "--version";
     const finalArgs = [...validated];
 
     if (!isMeta) {
-      if (!finalArgs.includes("--no-input")) finalArgs.push("--no-input");
-      if (!finalArgs.includes("--output") && !finalArgs.includes("-o")) {
-        finalArgs.push("--output", "json-compact");
-      }
+      // Unconditionally force non-interactive JSON output host-side.
+      finalArgs.push("--no-input", "--output", "json-compact");
     }
 
     let tmpDir: string | undefined;
@@ -139,7 +148,7 @@ export class XboxCliProvider implements IXboxCliProvider, PlayFabCliDelegator {
     if (opts.titleId) {
       args.push("--playfab-title-id", opts.titleId);
     }
-    return this.call(args, { bodyFileJson: opts.body });
+    return this.callInternal(args, { bodyFileJson: opts.body }, true);
   }
 
   private async execRaw(argv: string[], expectJsonErrors: boolean): Promise<{ stdout: string; stderr: string }> {

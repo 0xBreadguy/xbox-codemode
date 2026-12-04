@@ -1,5 +1,5 @@
 import { WebStandardStreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/webStandardStreamableHttp.js";
-import { createXboxMcpServer, XboxCatalog } from "@xbox-codemode/core";
+import { createXboxMcpServer, XBOX_CODEMODE_VERSION, XboxCatalog } from "@xbox-codemode/core";
 import { PlayFabHttpProvider, XboxDocsProvider } from "@xbox-codemode/providers";
 import { DynamicWorkerExecutor, type WorkerLoaderBinding } from "./dynamic-executor.js";
 
@@ -50,17 +50,20 @@ function constantTimeEquals(a: string, b: string): boolean {
   return diff === 0;
 }
 
+const MAX_MCP_REQUEST_BYTES = 256 * 1024;
+
 function checkAuth(request: Request, env: WorkerEnv): Response | null {
   const hasPlayFabCreds = Boolean(env.PLAYFAB_SECRET_KEY || env.PLAYFAB_ENTITY_TOKEN);
+  const allowWrites = (env.XBOX_CODEMODE_ALLOW_WRITES ?? env.XBOX_MCP_ALLOW_WRITES) === "1";
   const configuredToken = (env.XBOX_CODEMODE_BEARER_TOKEN ?? env.XBOX_MCP_BEARER_TOKEN)?.trim();
 
-  // Fail closed if production PlayFab credentials exist without a bearer token protecting this URL.
-  if (hasPlayFabCreds && !configuredToken) {
+  // Fail closed if production PlayFab credentials OR write mode are enabled without a bearer token.
+  if ((hasPlayFabCreds || allowWrites) && !configuredToken) {
     return jsonResponse(
       {
         error: "MISCONFIGURED_AUTH",
         message:
-          "Refusing to serve PlayFab credentials without authentication. Set XBOX_CODEMODE_BEARER_TOKEN via `wrangler secret put XBOX_CODEMODE_BEARER_TOKEN`.",
+          "Refusing to serve PlayFab credentials or write mode without authentication. Set XBOX_CODEMODE_BEARER_TOKEN via `wrangler secret put XBOX_CODEMODE_BEARER_TOKEN`.",
       },
       503,
     );
@@ -143,6 +146,31 @@ export function createWorkerHandler(fetchOverride?: typeof fetch) {
       const authFailure = checkAuth(request, env);
       if (authFailure) return authFailure;
 
+      const contentLength = Number(request.headers.get("content-length") ?? 0);
+      if (Number.isFinite(contentLength) && contentLength > MAX_MCP_REQUEST_BYTES) {
+        return jsonResponse(
+          { error: "PAYLOAD_TOO_LARGE", message: `Request body exceeds ${MAX_MCP_REQUEST_BYTES} byte limit.` },
+          413,
+        );
+      }
+
+      // Guard against chunked/missing Content-Length oversized payloads before MCP/Zod parsing
+      let boundedRequest = request;
+      if (request.method === "POST") {
+        const bodyBytes = await request.arrayBuffer();
+        if (bodyBytes.byteLength > MAX_MCP_REQUEST_BYTES) {
+          return jsonResponse(
+            { error: "PAYLOAD_TOO_LARGE", message: `Request body exceeds ${MAX_MCP_REQUEST_BYTES} byte limit.` },
+            413,
+          );
+        }
+        boundedRequest = new Request(request.url, {
+          method: request.method,
+          headers: request.headers,
+          body: bodyBytes,
+        });
+      }
+
       const allowWrites = (env.XBOX_CODEMODE_ALLOW_WRITES ?? env.XBOX_MCP_ALLOW_WRITES) === "1";
       const parsedMax = Number(env.XBOX_CODEMODE_MAX_TOKENS ?? env.XBOX_MCP_MAX_TOKENS ?? 6000);
       const maxTokens = Number.isFinite(parsedMax) && parsedMax >= 500 ? Math.min(parsedMax, 50_000) : 6000;
@@ -174,7 +202,7 @@ export function createWorkerHandler(fetchOverride?: typeof fetch) {
         },
         executor,
         catalog: SHARED_CATALOG,
-        version: "0.1.0",
+        version: XBOX_CODEMODE_VERSION,
       });
 
       const transport = new WebStandardStreamableHTTPServerTransport({
@@ -184,7 +212,7 @@ export function createWorkerHandler(fetchOverride?: typeof fetch) {
 
       await server.connect(transport);
       try {
-        const res = await transport.handleRequest(request);
+        const res = await transport.handleRequest(boundedRequest);
         return withCors(res);
       } finally {
         await transport.close();

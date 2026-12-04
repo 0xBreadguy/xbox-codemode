@@ -25,6 +25,10 @@ export interface WorkerLoaderBinding {
  * Runs guest JS inside an ephemeral V8 isolate with `globalOutbound: null` (zero direct internet access)
  * and routes all host operations through a scoped RPC handler in the parent Worker.
  */
+const MAX_DYNAMIC_HOST_CALLS = 64;
+const MAX_DYNAMIC_IPC_BYTES = 4 * 1024 * 1024;
+const MAX_DYNAMIC_CONCURRENT_RPC = 4;
+
 export class DynamicWorkerExecutor implements Executor {
   constructor(private readonly loader: WorkerLoaderBinding) {}
 
@@ -36,6 +40,9 @@ export class DynamicWorkerExecutor implements Executor {
     const start = Date.now();
     const timeoutMs = Math.min(Math.max(options.timeoutMs ?? 15_000, 250), 30_000);
     const logs: string[] = [];
+    let rpcCount = 0;
+    let activeRpc = 0;
+    let aborted = false;
 
     const trimmed = code.trim();
     const looksLikeFnExpr =
@@ -88,8 +95,34 @@ export default {
     const hostRpcFetcher = {
       fetch: async (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
         void input;
+        if (aborted) {
+          return Response.json(
+            { error: { source: "sandbox", code: "EXECUTION_TIMEOUT", message: "Execution already timed out." } },
+            { status: 408 },
+          );
+        }
+        if (++rpcCount > MAX_DYNAMIC_HOST_CALLS) {
+          return Response.json(
+            { error: { source: "sandbox", code: "HOST_CALL_LIMIT", message: `Exceeded maximum of ${MAX_DYNAMIC_HOST_CALLS} host calls.` } },
+            { status: 429 },
+          );
+        }
+        if (activeRpc >= MAX_DYNAMIC_CONCURRENT_RPC) {
+          return Response.json(
+            { error: { source: "sandbox", code: "CONCURRENCY_LIMIT", message: `Exceeded maximum of ${MAX_DYNAMIC_CONCURRENT_RPC} concurrent host calls.` } },
+            { status: 429 },
+          );
+        }
+        const rawBody = String(init?.body ?? "{}");
+        if (rawBody.length > MAX_DYNAMIC_IPC_BYTES) {
+          return Response.json(
+            { error: { source: "sandbox", code: "IPC_PAYLOAD_TOO_LARGE", message: "Host RPC payload exceeded byte limit." } },
+            { status: 413 },
+          );
+        }
+        activeRpc++;
         try {
-          const body = JSON.parse(String(init?.body ?? "{}")) as { name?: string; args?: unknown[] };
+          const body = JSON.parse(rawBody) as { name?: string; args?: unknown[] };
           const fnName = String(body.name ?? "");
           const target = Object.prototype.hasOwnProperty.call(hostFns, fnName)
             ? hostFns[fnName]
@@ -101,9 +134,18 @@ export default {
             );
           }
           const result = await target(...(Array.isArray(body.args) ? body.args : []));
-          return Response.json({ result: result ?? null });
+          const serialized = JSON.stringify({ result: result ?? null });
+          if (serialized.length > MAX_DYNAMIC_IPC_BYTES) {
+            return Response.json(
+              { error: { source: "sandbox", code: "IPC_RESPONSE_TOO_LARGE", message: "Host RPC response exceeded byte limit." } },
+              { status: 413 },
+            );
+          }
+          return new Response(serialized, { headers: { "Content-Type": "application/json" } });
         } catch (err) {
           return Response.json({ error: normalizeError(err, "sandbox") }, { status: 400 });
+        } finally {
+          activeRpc = Math.max(0, activeRpc - 1);
         }
       },
     };
@@ -118,7 +160,10 @@ export default {
       });
 
       const controller = new AbortController();
-      const timer = setTimeout(() => controller.abort(), timeoutMs);
+      const timer = setTimeout(() => {
+        aborted = true;
+        controller.abort();
+      }, timeoutMs);
       try {
         const res = await worker.getEntrypoint().fetch("https://guest.internal/run", {
           method: "POST",

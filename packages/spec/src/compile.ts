@@ -88,10 +88,14 @@ const TOKEN_MINT_PATTERNS = [
   /^Authenticate/i,
   /^RegisterPlayFabUser/i,
   /^RegisterWith/i,
-  /^GetContentUploadUrl/i,
-  /^GetUploadUrl/i,
+  /UploadUrl/i,
+  /DownloadUrl/i,
+  /TelemetryKey/i,
+  /SharedSecret/i,
   /Credentials$/i,
   /SecretKey/i,
+  /RemoteLogin/i,
+  /OpenIdConnection/i,
 ];
 
 const READ_PREFIXES = [
@@ -109,36 +113,38 @@ const READ_PREFIXES = [
   "Validate",
   "Preview",
   "Evaluate",
-  "Export",
-  "Resolve",
 ];
 
-// Explicit overrides where a Get*/List*-style name actually mutates state or mints credentials.
+// Explicit overrides where a Get*/Validate*-style name mutates state or returns sensitive URLs/keys.
 const NON_READ_OVERRIDES = new Set([
   "GetEntityToken",
   "GetPhotonAuthenticationToken",
   "GetContentUploadUrl",
-  "GetPublisherData",
+  "GetAssetUploadUrl",
+  "GetAssetDownloadUrl",
+  "GetTelemetryKey",
+  "GetPlayerSharedSecrets",
+  "GetTitlePublicKey",
   "ValidateAmazonIAPReceipt",
   "ValidateGooglePlayPurchase",
   "ValidateIOSReceipt",
   "ValidateWindowsStoreReceipt",
   "ValidateMatchmakingTicket",
+  "ExportPlayersInSegment",
+  "ResolvePurchaseDispute",
 ]);
 
 function classifyEffect(service: string, opName: string): OperationEffect {
   if (TOKEN_MINT_PATTERNS.some((re) => re.test(opName))) {
-    // Read-only token validation without issuing a new token is still sensitive; block minting ops.
-    if (/^Validate/i.test(opName) && !/Receipt|Purchase/i.test(opName)) {
+    // Read-only token validation without issuing a new token
+    if (opName === "ValidateEntityToken") {
       return "read";
     }
     return "auth-token";
   }
   if (NON_READ_OVERRIDES.has(opName)) {
-    return /Token|UploadUrl/i.test(opName) ? "auth-token" : "write";
+    return /Token|UploadUrl|DownloadUrl|Key|Secret/i.test(opName) ? "auth-token" : "write";
   }
-  if (opName === "GetPublisherData") return "read";
-  // PlayFab Client APIs are player-scoped, still classify by read vs write accurately.
   void service;
   if (READ_PREFIXES.some((prefix) => opName.startsWith(prefix))) {
     return "read";

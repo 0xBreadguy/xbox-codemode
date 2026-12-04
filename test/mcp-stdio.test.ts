@@ -29,6 +29,42 @@ describe("Local MCP stdio E2E (dist/cli.js)", () => {
       const approxTokens = Math.ceil(totalChars / 4);
       expect(approxTokens).toBeLessThan(1800);
 
+      // Verify zero-token MCP Prompts and Resources are registered & functional
+      const { prompts } = await client.listPrompts();
+      expect(prompts.map((p) => p.name)).toEqual([
+        "xbox-diagnose-hresult",
+        "xbox-port-api",
+        "gdk-cert-preflight",
+        "playfab-audit-title",
+      ]);
+      const hrPrompt = await client.getPrompt({
+        name: "xbox-diagnose-hresult",
+        arguments: { code: "0x8015DC12" },
+      });
+      expect(JSON.stringify(hrPrompt.messages)).toContain("0x8015DC12");
+
+      const { resources } = await client.listResources();
+      expect(resources.map((r) => r.uri)).toContain("xbox://env");
+      const envRes = await client.readResource({ uri: "xbox://env" });
+      expect((envRes.contents[0] as { text: string }).text).toContain('"mode": "local"');
+      const hrRes = await client.readResource({ uri: "xbox://hresult/0x8015DC12" });
+      expect((hrRes.contents[0] as { text: string }).text).toContain("XO_E_NO_ACCESS_TO_SANDBOX");
+
+      // Smoke-test the advertised async example pattern from SEARCH_TOOL_DESCRIPTION
+      const advertisedExample = await client.callTool({
+        name: "search",
+        arguments: {
+          code: `async () => {
+            const hits = await find("title data", { in: ["playfab"], limit: 2 });
+            return { hitIds: hits.map(h => h.id), sig: (await describe("Admin.GetTitleData")).slice(0, 200) };
+          }`,
+        },
+      });
+      expect(advertisedExample.isError).toBeFalsy();
+      const exParsed = JSON.parse((advertisedExample.content as Array<{ text: string }>)[0]!.text);
+      expect(exParsed.hitIds.length).toBeGreaterThan(0);
+      expect(exParsed.sig).toContain("POST /Admin/GetTitleData");
+
       // Run a real Code Mode `search` query
       const searchRes = await client.callTool({
         name: "search",

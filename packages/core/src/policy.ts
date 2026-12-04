@@ -78,12 +78,33 @@ const CLI_READ_ALLOWLIST: Record<string, Set<string>> = {
 };
 
 const CLI_ALLOWED_COMMANDS = new Set(Object.keys(CLI_READ_ALLOWLIST));
-const BLOCKED_CLI_FLAGS = new Set(["--confirm", "-y", "--yes", "--password", "--password-file"]);
+// Flags reserved exclusively for the host broker — callers may never supply them directly.
+const RESERVED_CLI_FLAGS = new Set([
+  "--body-file",
+  "--body",
+  "--output",
+  "-o",
+  "--no-input",
+  "--data-only",
+  "--profile",
+  "--client-id",
+  "--tenant-id",
+  "--scopes",
+  "--password",
+  "--password-file",
+]);
+const MUTATING_CLI_FLAGS = new Set(["--confirm", "-y", "--yes"]);
+
+function extractFlagName(arg: string): string {
+  const eq = arg.indexOf("=");
+  return (eq >= 0 ? arg.slice(0, eq) : arg).toLowerCase();
+}
 
 export function validateXboxCliArgs(
   rawArgv: string[],
   allowWrites: boolean,
   lookupPlayFabOp?: (path: string) => PlayFabOpEntry | undefined,
+  opts: { allowInternalBrokerFlags?: boolean } = {},
 ): string[] {
   if (!Array.isArray(rawArgv) || rawArgv.length === 0) {
     throw policyError("INVALID_CLI_ARGS", "xbox.call requires a non-empty argument array (e.g. ['seller', 'list']).");
@@ -93,10 +114,20 @@ export function validateXboxCliArgs(
     if (arg.includes("\0") || arg.includes("\n") || arg.includes("\r")) {
       throw policyError("INVALID_CLI_ARGS", "CLI arguments must not contain null bytes or newlines.");
     }
-    if (!allowWrites && BLOCKED_CLI_FLAGS.has(arg.toLowerCase())) {
+    const flagName = extractFlagName(arg);
+    if (!opts.allowInternalBrokerFlags && RESERVED_CLI_FLAGS.has(flagName)) {
+      throw policyError(
+        "RESERVED_CLI_FLAG",
+        `Flag "${flagName}" is managed by the host broker and cannot be supplied by guest code.`,
+        flagName === "--body-file" || flagName === "--body"
+          ? "Pass request payloads via the { bodyFileJson } option or playfab.request()."
+          : "Output formatting and auth context are controlled host-side.",
+      );
+    }
+    if (!allowWrites && MUTATING_CLI_FLAGS.has(flagName)) {
       throw policyError(
         "WRITE_BLOCKED",
-        `Flag "${arg}" is blocked in read-only mode.`,
+        `Flag "${flagName}" is blocked in read-only mode.`,
         "Set XBOX_CODEMODE_ALLOW_WRITES=1 to permit confirmation/mutating CLI flags.",
       );
     }
@@ -104,6 +135,9 @@ export function validateXboxCliArgs(
 
   const top = argv[0] ?? "";
   if (top === "--skill" || top === "--version" || top === "--help") {
+    if (argv.length > 1) {
+      throw policyError("INVALID_CLI_ARGS", `Meta flag "${top}" does not accept extra arguments.`);
+    }
     return argv;
   }
   if (!CLI_ALLOWED_COMMANDS.has(top)) {
@@ -130,6 +164,21 @@ export function validateXboxCliArgs(
       checkPlayFabPolicy(lookupPlayFabOp(validPath), validPath, allowWrites);
     } else if (!allowWrites) {
       throw policyError("WRITE_BLOCKED", "Unable to verify read-only status of PlayFab API call.");
+    }
+    // Strictly validate trailing flags on `playfab api`
+    for (let i = 3; i < argv.length; i++) {
+      const tok = argv[i] ?? "";
+      if (tok === "--playfab-title-id") {
+        validateTitleId(argv[i + 1]);
+        i++;
+      } else if (opts.allowInternalBrokerFlags && tok === "--data-only") {
+        continue;
+      } else {
+        throw policyError(
+          "DISALLOWED_CLI_ARG",
+          `Disallowed trailing argument "${tok}" on \`xbox playfab api\`. Only --playfab-title-id is accepted.`,
+        );
+      }
     }
     return argv;
   }
@@ -200,12 +249,16 @@ export function isTierAllowed(
   return false;
 }
 
-const SECRET_FIELD_RE = /(secret|token|password|authorization|sessionticket|x-secretkey|x-entitytoken)/i;
+const SECRET_FIELD_RE =
+  /(secret|token|password|authorization|sessionticket|x-secretkey|x-entitytoken|keyvalue|uploadurl|downloadurl|connectionstring|sasurl|sastoken|privatekey|clientsecret)/i;
 
 export function redactSecrets(value: unknown, depth = 0): unknown {
-  if (depth > 12 || value === null || value === undefined) return value;
+  if (value === null || value === undefined) return value;
+  if (depth > 12) return "[REDACTED_DEPTH_LIMIT]";
   if (typeof value === "string") {
-    return value.replace(/(Bearer\s+)[A-Za-z0-9._-]+/gi, "$1[REDACTED]");
+    return value
+      .replace(/(Bearer\s+)[A-Za-z0-9._-]+/gi, "$1[REDACTED]")
+      .replace(/([?&](?:sig|se|sp|sv|token|key|secret)=)[^&\s"']+/gi, "$1[REDACTED]");
   }
   if (Array.isArray(value)) {
     return value.map((item) => redactSecrets(item, depth + 1));

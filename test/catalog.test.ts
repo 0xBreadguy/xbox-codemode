@@ -6,6 +6,7 @@ import {
   lookupBuiltinHResult,
   normalizeHResult,
   parseGdkPermissionedType,
+  redactSecrets,
   XboxCatalog,
 } from "@xbox-codemode/core";
 
@@ -58,6 +59,29 @@ describe("Compiled Xbox & PlayFab catalog", () => {
     const clientLogin = catalog.getPlayFabOp("Client.LoginWithCustomID");
     expect(clientLogin?.effect).toBe("auth-token");
     expect(clientLogin?.entra).toBe(false);
+
+    // Daybreak Blue regression guards: credential/SAS-returning & mutating ops never classified as read
+    expect(catalog.getPlayFabOp("Multiplayer.GetAssetUploadUrl")?.effect).toBe("auth-token");
+    expect(catalog.getPlayFabOp("Events.GetTelemetryKey")?.effect).toBe("auth-token");
+    expect(catalog.getPlayFabOp("Admin.GetPlayerSharedSecrets")?.effect).toBe("auth-token");
+    expect(catalog.getPlayFabOp("Admin.ExportPlayersInSegment")?.effect).toBe("write");
+    expect(catalog.getPlayFabOp("Server.ExportPlayersInSegment")?.effect).toBe("write");
+    expect(catalog.getPlayFabOp("Admin.ResolvePurchaseDispute")?.effect).toBe("write");
+
+    // Secret redaction covers telemetry keys, upload URLs, SAS sigs, and fails closed past depth 12
+    const redacted = redactSecrets({
+      KeyValue: "live-telemetry-key",
+      AssetUploadUrl: "https://storage.blob.core.windows.net/a?sp=rw&sig=SUPERSECRET",
+      note: "https://example.test/x?sig=abc123&sv=2024",
+    }) as Record<string, string>;
+    expect(redacted.KeyValue).toBe("[REDACTED]");
+    expect(redacted.AssetUploadUrl).toBe("[REDACTED]");
+    expect(redacted.note).not.toContain("abc123");
+
+    let deep: Record<string, unknown> = { secret: "should-not-leak" };
+    for (let i = 0; i < 15; i++) deep = { nested: deep };
+    expect(JSON.stringify(redactSecrets(deep))).not.toContain("should-not-leak");
+    expect(JSON.stringify(redactSecrets(deep))).toContain("[REDACTED_DEPTH_LIMIT]");
   });
 
   it("finds and describes PlayFab ops, CLI commands, docs, and GDK samples", () => {

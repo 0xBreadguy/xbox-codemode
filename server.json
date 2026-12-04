@@ -1,0 +1,47 @@
+{
+  "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
+  "name": "io.github.0xBreadguy/xbox-codemode",
+  "title": "Xbox Code Mode",
+  "description": "One-stop Code Mode MCP server for Xbox, PlayFab (763 REST APIs), Xbox CLI, Xbox Docs, and local GDK development.",
+  "repository": {
+    "url": "https://github.com/0xBreadguy/xbox-codemode",
+    "source": "github"
+  },
+  "version": "0.1.1",
+  "packages": [
+    {
+      "registryType": "npm",
+      "identifier": "xbox-codemode",
+      "version": "0.1.1",
+      "transport": {
+        "type": "stdio"
+      },
+      "environmentVariables": [
+        {
+          "name": "PLAYFAB_TITLE_ID",
+          "description": "Default PlayFab TitleId for PlayFab REST API calls.",
+          "isRequired": false,
+          "isSecret": false
+        },
+        {
+          "name": "PLAYFAB_SECRET_KEY",
+          "description": "PlayFab Title Secret Key (host-injected only; never exposed to sandboxed JS).",
+          "isRequired": false,
+          "isSecret": true
+        },
+        {
+          "name": "XBOX_CODEMODE_GDK_EDITION",
+          "description": "Pinned GDK edition under %GameDK% (for example, 261000).",
+          "isRequired": false,
+          "isSecret": false
+        },
+        {
+          "name": "XBOX_CODEMODE_ALLOW_WRITES",
+          "description": "Set to 1 to opt in to mutating PlayFab and xbox CLI operations (defaults to read-only).",
+          "isRequired": false,
+          "isSecret": false
+        }
+      ]
+    }
+  ]
+}

@@ -1,7 +1,16 @@
-import type { DocsProvider, EnvSummary, ToolHit, XboxCatalog, XboxErrorEnvelope } from "@xbox-codemode/core";
+import {
+  XBOX_CODEMODE_VERSION,
+  type DocsProvider,
+  type EnvSummary,
+  type ToolHit,
+  type XboxCatalog,
+  type XboxErrorEnvelope,
+} from "@xbox-codemode/core";
 
 const DOCS_ORIGIN = "https://docs.xbox.com";
 const DOCS_MCP_URL = `${DOCS_ORIGIN}/mcp`;
+const DOC_CACHE_TTL_MS = 5 * 60 * 1000;
+const DOC_CACHE_MAX_ENTRIES = 64;
 
 export interface XboxDocsProviderOptions {
   catalog: XboxCatalog;
@@ -12,6 +21,7 @@ export interface XboxDocsProviderOptions {
 export class XboxDocsProvider implements DocsProvider {
   private readonly fetchFn: typeof fetch;
   private readonly liveProxy: boolean;
+  private readonly pageCache = new Map<string, { text: string; fetchedAtMs: number }>();
 
   constructor(private readonly opts: XboxDocsProviderOptions) {
     this.fetchFn = opts.fetchImpl ?? globalThis.fetch.bind(globalThis);
@@ -71,26 +81,37 @@ export class XboxDocsProvider implements DocsProvider {
       throw makeDocsError("LIVE_DOCS_DISABLED", "Live docs.xbox.com fetching is disabled in this environment.");
     }
 
-    const res = await this.fetchFn(mdUrl, {
-      headers: { Accept: "text/markdown, text/plain", "User-Agent": "xbox-codemode/0.1.0" },
-      redirect: "follow",
-    });
+    const now = Date.now();
+    const cached = this.pageCache.get(normalized);
+    let text: string;
+    if (cached && now - cached.fetchedAtMs < DOC_CACHE_TTL_MS) {
+      text = cached.text;
+    } else {
+      const res = await this.fetchDocsStrict(mdUrl, {
+        Accept: "text/markdown, text/plain",
+        "User-Agent": `xbox-codemode/${XBOX_CODEMODE_VERSION}`,
+      });
 
-    if (!res.ok) {
-      throw makeDocsError(
-        `HTTP_${res.status}`,
-        `Failed to fetch Xbox doc "${normalized}" (${mdUrl}): HTTP ${res.status}.`,
-        "Verify the path using docs.search(query) first.",
-        res.status,
-      );
+      if (!res.ok) {
+        throw makeDocsError(
+          `HTTP_${res.status}`,
+          `Failed to fetch Xbox doc "${normalized}" (${mdUrl}): HTTP ${res.status}.`,
+          "Verify the path using docs.search(query) first.",
+          res.status,
+        );
+      }
+
+      text = await res.text();
+      if (text.length > 2 * 1024 * 1024) {
+        text = text.slice(0, 2 * 1024 * 1024);
+      }
+      if (this.pageCache.size >= DOC_CACHE_MAX_ENTRIES) {
+        const oldestKey = this.pageCache.keys().next().value;
+        if (oldestKey) this.pageCache.delete(oldestKey);
+      }
+      this.pageCache.set(normalized, { text, fetchedAtMs: now });
     }
 
-    // Ensure any redirect stayed on docs.xbox.com
-    if (res.url && !res.url.startsWith(DOCS_ORIGIN)) {
-      throw makeDocsError("UNTRUSTED_REDIRECT", `Refused redirect outside ${DOCS_ORIGIN}.`);
-    }
-
-    const text = await res.text();
     const truncated = text.length > maxChars;
     return {
       path: normalized,
@@ -108,14 +129,34 @@ export class XboxDocsProvider implements DocsProvider {
     return { output };
   }
 
+  private async fetchDocsStrict(initialUrl: string, headers: Record<string, string>): Promise<Response> {
+    let currentUrl = initialUrl;
+    for (let hop = 0; hop < 4; hop++) {
+      assertDocsUrl(currentUrl);
+      const res = await this.fetchFn(currentUrl, { headers, redirect: "manual" });
+      if (res.status >= 300 && res.status < 400) {
+        const loc = res.headers.get("location");
+        if (!loc) throw makeDocsError("UNTRUSTED_REDIRECT", "Redirect response missing Location header.");
+        const nextUrl = new URL(loc, currentUrl).toString();
+        assertDocsUrl(nextUrl);
+        currentUrl = nextUrl;
+        continue;
+      }
+      return res;
+    }
+    throw makeDocsError("TOO_MANY_REDIRECTS", "Exceeded maximum redirect hops fetching Xbox docs.");
+  }
+
   private async callDocsMcpTool(name: string, args: Record<string, unknown>): Promise<string> {
+    assertDocsUrl(DOCS_MCP_URL);
     const res = await this.fetchFn(DOCS_MCP_URL, {
       method: "POST",
       headers: {
         "Content-Type": "application/json",
         Accept: "application/json, text/event-stream",
-        "User-Agent": "xbox-codemode/0.1.0",
+        "User-Agent": `xbox-codemode/${XBOX_CODEMODE_VERSION}`,
       },
+      redirect: "error",
       body: JSON.stringify({
         jsonrpc: "2.0",
         id: 1,
@@ -158,6 +199,19 @@ function normalizeDocPath(raw: string): string {
     throw makeDocsError("INVALID_DOC_PATH", `Invalid Xbox doc path "${raw}".`);
   }
   return p === "/" ? "/index" : p;
+}
+
+function assertDocsUrl(rawUrl: string): void {
+  let parsed: URL;
+  try {
+    parsed = new URL(rawUrl);
+  } catch {
+    throw makeDocsError("UNTRUSTED_REDIRECT", `Malformed URL "${rawUrl}".`);
+  }
+  const effectivePort = parsed.port || "443";
+  if (parsed.protocol !== "https:" || parsed.hostname.toLowerCase() !== "docs.xbox.com" || effectivePort !== "443") {
+    throw makeDocsError("UNTRUSTED_REDIRECT", `Refused request/redirect outside https://docs.xbox.com: "${rawUrl}".`);
+  }
 }
 
 function makeDocsError(code: string, message: string, hint?: string, status?: number): XboxErrorEnvelope {

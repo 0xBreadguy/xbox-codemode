@@ -1,6 +1,8 @@
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import {
+  buildSandboxBindings,
   createXboxMcpServer,
+  XBOX_CODEMODE_VERSION,
   XboxCatalog,
   type EnvSummary,
 } from "@xbox-codemode/core";
@@ -13,7 +15,7 @@ import {
 import { QuickJsExecutor } from "@xbox-codemode/sandbox-quickjs";
 import { runProjectInit } from "./init.js";
 
-const VERSION = "0.1.0";
+const VERSION = XBOX_CODEMODE_VERSION;
 
 function envFlag(primary: string, legacy: string): string | undefined {
   return process.env[primary] ?? process.env[legacy];
@@ -65,23 +67,24 @@ function buildLocalRuntime() {
   });
 
   const executor = new QuickJsExecutor();
+  const providers = {
+    mode: "local" as const,
+    allowWrites,
+    confidentiality,
+    maxTokens,
+    playfab,
+    docs,
+    cli,
+    gdk,
+  };
   const { server, getEnvSummary } = createXboxMcpServer({
-    providers: {
-      mode: "local",
-      allowWrites,
-      confidentiality,
-      maxTokens,
-      playfab,
-      docs,
-      cli,
-      gdk,
-    },
+    providers,
     executor,
     catalog,
     version: VERSION,
   });
 
-  return { server, getEnvSummary, cli, gdk, catalog };
+  return { server, getEnvSummary, cli, gdk, catalog, executor, providers };
 }
 
 async function runStdio(): Promise<void> {
@@ -90,7 +93,7 @@ async function runStdio(): Promise<void> {
   await server.connect(transport);
 }
 
-async function runDoctor(): Promise<void> {
+async function runDoctor(asJson: boolean): Promise<void> {
   const { getEnvSummary, cli, gdk } = buildLocalRuntime();
   const env = getEnvSummary();
   const editions = await gdk.editions();
@@ -104,12 +107,33 @@ async function runDoctor(): Promise<void> {
     }
   }
 
+  let gameConfigReport: unknown = null;
   let gameConfigSummary = "none found in current directory";
   try {
     const gc = await gdk.gameConfig();
+    gameConfigReport = gc;
     gameConfigSummary = `${gc.path} (TitleId=${gc.titleId ?? "unset"}, issues=${gc.issues.length})`;
   } catch {
     // not in a GDK project dir
+  }
+
+  if (asJson) {
+    process.stdout.write(
+      `${JSON.stringify(
+        {
+          version: VERSION,
+          node: process.version,
+          platform: `${process.platform}/${process.arch}`,
+          env,
+          editions,
+          cliAuth,
+          gameConfig: gameConfigReport,
+        },
+        null,
+        2,
+      )}\n`,
+    );
+    return;
   }
 
   const lines = [
@@ -127,6 +151,39 @@ async function runDoctor(): Promise<void> {
     `Docs proxy:      ${env.docs.indexedPages} bundled pages + live docs.xbox.com proxy=${env.docs.liveProxy}`,
   ];
   process.stdout.write(`${lines.join("\n")}\n`);
+}
+
+async function runDemo(): Promise<void> {
+  const { catalog, providers, getEnvSummary, executor } = buildLocalRuntime();
+  const bindings = buildSandboxBindings({
+    catalog,
+    providers,
+    getEnvSummary,
+    allowAuthenticated: false,
+  });
+  const snippet = `async () => {
+    const hits = await find("title data", { in: ["playfab"], limit: 3 });
+    const sig = await describe("Admin.GetTitleData");
+    const hr = await gdk.hresult("0x8015DC12");
+    const cert = await find("certify", { in: ["publishing"], limit: 2 });
+    return {
+      playfabHits: hits.map(h => h.id),
+      signaturePreview: sig.split("\\n").slice(0, 4),
+      hresult: { hex: hr.hex, name: hr.name, message: hr.message },
+      publishingGuides: cert.map(c => c.title),
+    };
+  }`;
+  const res = await executor.execute(snippet, bindings, { timeoutMs: 5000 });
+  if (res.error) {
+    process.stderr.write(`Demo failed: ${JSON.stringify(res.error)}\n`);
+    process.exit(1);
+  }
+  process.stdout.write(
+    [
+      `xbox-codemode v${VERSION} — live QuickJS Code Mode demo (${res.durationMs}ms, zero credentials needed)`,
+      JSON.stringify(res.value, null, 2),
+    ].join("\n") + "\n",
+  );
 }
 
 function runSetup(clientArg?: string): void {
@@ -246,8 +303,9 @@ function printHelp(): void {
       "",
       "Commands:",
       "  xbox-codemode                              Start local stdio MCP server (default)",
-      "  xbox-codemode doctor                       Check PlayFab, Xbox CLI, auth, local GDK, and MicrosoftGame.config",
-      "  xbox-codemode init [options]               Bootstrap AGENTS.md + editor MCP config for a GDK project",
+      "  xbox-codemode doctor [--json]              Check PlayFab, Xbox CLI, auth, local GDK, and MicrosoftGame.config",
+      "  xbox-codemode demo                         Run a 1-second live QuickJS Code Mode demo (zero credentials needed)",
+      "  xbox-codemode init [options]               Bootstrap AGENTS.md + editor MCP config (detects C++, Unreal, Unity)",
       "                                             (--client vscode|cursor|claude|codex --edition 261000 --dry-run --force)",
       "  xbox-codemode setup --client <name>        Print config snippet for claude, cursor, vscode, or codex",
       "  xbox-codemode --version                    Print version",
@@ -278,7 +336,11 @@ async function main(): Promise<void> {
     return;
   }
   if (cmd === "doctor") {
-    await runDoctor();
+    await runDoctor(args.includes("--json"));
+    return;
+  }
+  if (cmd === "demo") {
+    await runDemo();
     return;
   }
   if (cmd === "init") {

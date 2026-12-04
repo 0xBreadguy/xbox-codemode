@@ -25,7 +25,11 @@ const execFileAsync = promisify(execFile);
 const EDITION_DIR_RE = /^\d{6}$/;
 const MAX_HEADER_FILES = 2500;
 const MAX_HEADER_BYTES = 1024 * 1024;
+const MAX_ZIP_COMPRESSED_BYTES = 32 * 1024 * 1024;
 const MAX_ZIP_DECOMPRESSED_BYTES = 64 * 1024 * 1024;
+const MAX_ZIP_ENTRIES = 5000;
+const MAX_DOC_FILE_BYTES = 1024 * 1024;
+const MAX_DOC_DIR_TOTAL_BYTES = 32 * 1024 * 1024;
 
 export interface GdkLocalProviderOptions {
   catalog: XboxCatalog;
@@ -152,6 +156,13 @@ export class GdkLocalProvider implements GdkProvider {
     }
 
     const platform = opts.platform ?? this.defaultPlatform;
+    if (platform === "xbox" && this.opts.confidentiality === "public-only") {
+      throw makeGdkError(
+        "GDKX_CONFIDENTIAL_BLOCKED",
+        "GDKX console headers (xbox/include) are confidential and blocked in public-only mode.",
+        "Only enable XBOX_CODEMODE_ALLOW_CONFIDENTIAL=private when using an AI tool approved by your organization for confidential GDKX content.",
+      );
+    }
     const includeRel = platform === "xbox" ? join("xbox", "include") : join("windows", "include");
     const includeDir = assertContainedPath(editionRoot, join(editionRoot, includeRel));
 
@@ -241,6 +252,12 @@ export class GdkLocalProvider implements GdkProvider {
         const trimmed = line.trim();
         if (/^#\s*(if|ifdef|ifndef)\b/.test(trimmed)) {
           guardStack.push(trimmed);
+        } else if (/^#\s*elif\b/.test(trimmed)) {
+          if (guardStack.length > 0) guardStack[guardStack.length - 1] = trimmed;
+        } else if (/^#\s*else\b/.test(trimmed)) {
+          if (guardStack.length > 0) {
+            guardStack[guardStack.length - 1] = `!(${guardStack[guardStack.length - 1]}) /* #else */`;
+          }
         } else if (/^#\s*endif\b/.test(trimmed)) {
           guardStack.pop();
         }
@@ -275,6 +292,90 @@ export class GdkLocalProvider implements GdkProvider {
       return a.file.localeCompare(b.file) || a.line - b.line;
     });
     return matches.slice(0, limit);
+  }
+
+  async diffHeaders(opts: {
+    symbol: string;
+    from: string;
+    to: string;
+    platform?: "pc" | "xbox";
+  }): Promise<{
+    symbol: string;
+    platform: "pc" | "xbox";
+    from: string;
+    to: string;
+    status: "unchanged" | "changed" | "added" | "removed" | "absent";
+    fromDecls: Array<{ file: string; line: number; signature: string; guards: string[] }>;
+    toDecls: Array<{ file: string; line: number; signature: string; guards: string[] }>;
+  }> {
+    const platform = opts.platform ?? this.defaultPlatform;
+    const [fromHits, toHits] = await Promise.all([
+      this.findHeaders({ symbol: opts.symbol, edition: opts.from, platform, limit: 10 }),
+      this.findHeaders({ symbol: opts.symbol, edition: opts.to, platform, limit: 10 }),
+    ]);
+    const toSimple = (hits: typeof fromHits) =>
+      hits
+        .filter((h) => h.kind === "declaration")
+        .map((h) => ({ file: h.file, line: h.line, signature: h.signature, guards: h.guards }));
+    const fromDecls = toSimple(fromHits);
+    const toDecls = toSimple(toHits);
+
+    let status: "unchanged" | "changed" | "added" | "removed" | "absent";
+    if (fromDecls.length === 0 && toDecls.length === 0) status = "absent";
+    else if (fromDecls.length === 0) status = "added";
+    else if (toDecls.length === 0) status = "removed";
+    else {
+      const sigKey = (list: typeof fromDecls) =>
+        list.map((d) => `${d.file}:${d.signature}:${d.guards.join("|")}`).sort().join("\n");
+      status = sigKey(fromDecls) === sigKey(toDecls) ? "unchanged" : "changed";
+    }
+
+    return { symbol: opts.symbol, platform, from: opts.from, to: opts.to, status, fromDecls, toDecls };
+  }
+
+  async headerParity(opts: {
+    symbols: string[];
+    edition?: string;
+  }): Promise<
+    Array<{
+      symbol: string;
+      edition: string;
+      pc: boolean;
+      xbox: boolean;
+      parity: "both" | "pc-only" | "xbox-only" | "neither";
+      pcFile?: string;
+      xboxFile?: string;
+    }>
+  > {
+    const symbols = Array.isArray(opts.symbols) ? opts.symbols.slice(0, 25) : [];
+    const edition = opts.edition ?? this.pinnedEdition ?? this.discoverEditions()[0];
+    if (!edition) {
+      throw makeGdkError("EDITION_NOT_INSTALLED", "No GDK edition available for header parity check.");
+    }
+
+    const results = [];
+    for (const sym of symbols) {
+      const [pcHits, xboxHits] = await Promise.all([
+        this.findHeaders({ symbol: sym, edition, platform: "pc", limit: 3 }).catch(() => []),
+        this.findHeaders({ symbol: sym, edition, platform: "xbox", limit: 3 }).catch(() => []),
+      ]);
+      const pcDecl = pcHits.find((h) => h.kind === "declaration");
+      const xboxDecl = xboxHits.find((h) => h.kind === "declaration");
+      const pc = Boolean(pcDecl);
+      const xbox = Boolean(xboxDecl);
+      const parity: "both" | "pc-only" | "xbox-only" | "neither" =
+        pc && xbox ? "both" : pc ? "pc-only" : xbox ? "xbox-only" : "neither";
+      results.push({
+        symbol: sym,
+        edition,
+        pc,
+        xbox,
+        parity,
+        ...(pcDecl ? { pcFile: pcDecl.file } : {}),
+        ...(xboxDecl ? { xboxFile: xboxDecl.file } : {}),
+      });
+    }
+    return results;
   }
 
   async searchDocs(opts: {
@@ -512,6 +613,7 @@ export class GdkLocalProvider implements GdkProvider {
     if (source.kind === "dir") {
       const canonicalRoot = realpathSync(source.path);
       const mdFiles = collectFilesBounded(canonicalRoot, [".md", ".mdx"], 5000);
+      let aggregateBytes = 0;
       for (const file of mdFiles) {
         let canonicalFile: string;
         try {
@@ -519,6 +621,15 @@ export class GdkLocalProvider implements GdkProvider {
         } catch {
           continue;
         }
+        let st;
+        try {
+          st = statSync(canonicalFile);
+        } catch {
+          continue;
+        }
+        if (st.size > MAX_DOC_FILE_BYTES) continue;
+        if (aggregateBytes + st.size > MAX_DOC_DIR_TOTAL_BYTES) break;
+        aggregateBytes += st.size;
         let content: string;
         try {
           content = readFileSync(canonicalFile, "utf8");
@@ -540,14 +651,26 @@ export class GdkLocalProvider implements GdkProvider {
         });
       }
     } else {
+      const zipStat = statSync(source.path);
+      if (zipStat.size > MAX_ZIP_COMPRESSED_BYTES) {
+        throw makeGdkError(
+          "OFFLINE_DOCS_ARCHIVE_TOO_LARGE",
+          `Offline GDK archive exceeds ${MAX_ZIP_COMPRESSED_BYTES / (1024 * 1024)} MiB safety limit.`,
+        );
+      }
       const zipBytes = readFileSync(source.path);
       let totalBytes = 0;
+      let entryCount = 0;
       const entries = unzipSync(new Uint8Array(zipBytes), {
         filter: (file) => {
+          if (entryCount >= MAX_ZIP_ENTRIES) return false;
           if (!/\.(md|mdx)$/i.test(file.name)) return false;
           if (file.name.includes("..") || file.name.startsWith("/") || file.name.includes("\\")) return false;
+          if (file.originalSize > MAX_DOC_FILE_BYTES) return false;
+          if (totalBytes + file.originalSize > MAX_ZIP_DECOMPRESSED_BYTES) return false;
           totalBytes += file.originalSize;
-          return totalBytes <= MAX_ZIP_DECOMPRESSED_BYTES;
+          entryCount++;
+          return true;
         },
       });
       const decoder = new TextDecoder("utf-8");

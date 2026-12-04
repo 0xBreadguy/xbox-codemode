@@ -1,6 +1,7 @@
 {
   "name": "xbox-codemode",
-  "version": "0.1.0",
+  "mcpName": "io.github.0xBreadguy/xbox-codemode",
+  "version": "0.1.1",
   "type": "module",
   "description": "One-stop Code Mode MCP server for Xbox, PlayFab (763 REST APIs), Xbox CLI, Xbox Docs, and local GDK development.",
   "keywords": ["xbox", "gdk", "playfab", "mcp", "codemode", "ai-agents", "game-development"],
@@ -25,7 +26,7 @@
     "@modelcontextprotocol/sdk": "^1.12.1",
     "fflate": "^0.8.2",
     "quickjs-emscripten": "^0.31.0",
-    "zod": "^3.24.2"
+    "zod": "^4.6.7"
   },
   "devDependencies": {
     "@xbox-codemode/core": "workspace:*",

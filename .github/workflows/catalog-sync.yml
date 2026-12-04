@@ -1,0 +1,66 @@
+name: Sync Upstream Xbox & PlayFab Catalog
+
+on:
+  schedule:
+    # Mondays at 09:00 UTC
+    - cron: "0 9 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  pull-requests: write
+
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: 22
+          cache: pnpm
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Recompile upstream catalog
+        run: pnpm run compile:catalog
+
+      - name: Check for catalog diff
+        id: diff
+        run: |
+          if git diff --quiet packages/core/src/generated; then
+            echo "changed=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "changed=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Verify build and test suite
+        if: steps.diff.outputs.changed == 'true'
+        run: |
+          pnpm run build
+          pnpm run typecheck
+          pnpm run check:core-neutral
+          pnpm run check:worker-dry-run
+          pnpm run test
+
+      - name: Open catalog update PR
+        if: steps.diff.outputs.changed == 'true'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          BRANCH="chore/catalog-sync-$(date -u +%Y%m%d)"
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git checkout -b "$BRANCH"
+          git add packages/core/src/generated
+          git commit -m "chore(catalog): sync upstream PlayFab specs, Xbox docs & GDK samples"
+          git push "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" "HEAD:refs/heads/$BRANCH"
+          gh pr create \
+            --title "chore(catalog): weekly upstream PlayFab & Xbox docs sync" \
+            --body "Automated weekly catalog recompilation from \`PlayFab/API_Specs\`, \`docs.xbox.com\`, and \`microsoft/Xbox-GDK-Samples\`. All build, typecheck, neutral-bundle, Worker dry-run, and Vitest checks passed." \
+            --base main \
+            --head "$BRANCH"

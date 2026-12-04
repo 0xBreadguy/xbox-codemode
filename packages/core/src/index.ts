@@ -1,3 +1,4 @@
+export * from "./version.js";
 export * from "./types.js";
 export * from "./hresult.js";
 export * from "./policy.js";

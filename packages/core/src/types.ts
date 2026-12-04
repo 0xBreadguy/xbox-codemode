@@ -176,6 +176,8 @@ export interface PlayFabProvider {
     items: unknown[];
     pagesFetched: number;
     more: boolean;
+    truncatedInPage?: boolean;
+    omittedFromLastPage?: number;
     continuationToken?: string;
   }>;
 }
@@ -241,6 +243,34 @@ export interface GdkProvider {
       guards: string[];
       platform: "pc" | "xbox";
       edition: string;
+    }>
+  >;
+  diffHeaders?(opts: {
+    symbol: string;
+    from: string;
+    to: string;
+    platform?: "pc" | "xbox";
+  }): Promise<{
+    symbol: string;
+    platform: "pc" | "xbox";
+    from: string;
+    to: string;
+    status: "unchanged" | "changed" | "added" | "removed" | "absent";
+    fromDecls: Array<{ file: string; line: number; signature: string; guards: string[] }>;
+    toDecls: Array<{ file: string; line: number; signature: string; guards: string[] }>;
+  }>;
+  headerParity?(opts: {
+    symbols: string[];
+    edition?: string;
+  }): Promise<
+    Array<{
+      symbol: string;
+      edition: string;
+      pc: boolean;
+      xbox: boolean;
+      parity: "both" | "pc-only" | "xbox-only" | "neither";
+      pcFile?: string;
+      xboxFile?: string;
     }>
   >;
   searchDocs(opts: {

@@ -27,19 +27,33 @@ describe("BYO Cloudflare Worker (Lite Mode & Auth Guard)", () => {
     expect(await health.json()).toEqual({ ok: true, mode: "worker-lite" });
   });
 
-  it("fails closed (503) if PlayFab secrets are configured without XBOX_MCP_BEARER_TOKEN", async () => {
+  it("fails closed (503) if PlayFab secrets OR write mode are configured without XBOX_CODEMODE_BEARER_TOKEN", async () => {
     const worker = createWorkerHandler();
-    const env: WorkerEnv = {
-      PLAYFAB_TITLE_ID: "AB12C",
-      PLAYFAB_SECRET_KEY: "secret-should-not-be-public",
-    };
     const res = await worker.fetch(
       mcpRequest({ jsonrpc: "2.0", id: 1, method: "tools/list", params: {} }),
-      env,
+      { PLAYFAB_TITLE_ID: "AB12C", PLAYFAB_SECRET_KEY: "secret-should-not-be-public" },
     );
     expect(res.status).toBe(503);
-    const body = (await res.json()) as { error: string };
-    expect(body.error).toBe("MISCONFIGURED_AUTH");
+    expect(((await res.json()) as { error: string }).error).toBe("MISCONFIGURED_AUTH");
+
+    const writeUnauth = await worker.fetch(
+      mcpRequest({ jsonrpc: "2.0", id: 2, method: "tools/list", params: {} }),
+      { XBOX_CODEMODE_ALLOW_WRITES: "1" },
+    );
+    expect(writeUnauth.status).toBe(503);
+    expect(((await writeUnauth.json()) as { error: string }).error).toBe("MISCONFIGURED_AUTH");
+
+    // Reject oversized HTTP payload (>256 KB) before MCP/Zod parsing
+    const hugeBody = "x".repeat(300 * 1024);
+    const tooLarge = await worker.fetch(
+      new Request("https://xbox-mcp.example.workers.dev/mcp", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Accept: "application/json" },
+        body: hugeBody,
+      }),
+      {},
+    );
+    expect(tooLarge.status).toBe(413);
   });
 
   it("enforces Bearer auth when XBOX_MCP_BEARER_TOKEN is set and serves Streamable HTTP MCP", async () => {

@@ -1,55 +1,66 @@
 import { Server } from "@modelcontextprotocol/sdk/server/index.js";
 import {
   CallToolRequestSchema,
+  GetPromptRequestSchema,
+  ListPromptsRequestSchema,
+  ListResourcesRequestSchema,
+  ListResourceTemplatesRequestSchema,
   ListToolsRequestSchema,
+  ReadResourceRequestSchema,
+  type Prompt,
+  type Resource,
+  type ResourceTemplate,
   type Tool,
 } from "@modelcontextprotocol/sdk/types.js";
 import { XboxCatalog } from "./catalog.js";
 import { formatToolOutput, normalizeError, ResultSpillStore } from "./envelope.js";
 import { lookupBuiltinHResult } from "./hresult.js";
 import type { EnvSummary, Executor, HostFunction, ServerProviders } from "./types.js";
+import { XBOX_CODEMODE_VERSION } from "./version.js";
 
 // Byte-identical descriptions across all machines/deployments so LLM prompt caches stay hot.
-export const SEARCH_TOOL_DESCRIPTION = `Run read-only JavaScript (async arrow function or function body returning a value) against the Xbox & PlayFab catalog, docs, CLI reference, and local GDK environment. No credentials, no mutations.
+export const SEARCH_TOOL_DESCRIPTION = `Run read-only JavaScript (async arrow function or body returning a value) against the Xbox & PlayFab catalog, docs, CLI reference, and local GDK environment. All helper calls are async (use await). No credentials, no mutations.
 
 Available globals:
 - env: runtime availability ({ mode, allowWrites, confidentiality, playfab, cli, gdk, docs, catalog })
-- find(query, opts?: { in?: ("playfab"|"cli"|"docs"|"samples"|"publishing")[], limit?: number }): Hit[]
-- describe(id: string, depth?: number): string  // TS signature for PlayFab op ("Admin.GetTitleData"), "cli:<cmd>", "doc:<path>", or "sample:<name>"
-- catalog.services(): { service, count, readCount, writeCount }[]
-- catalog.searchPlayFab(q, opts?: { service?, effect?, entraOnly?, limit? }): PlayFabOp[]
-- catalog.getOp(idOrPath): PlayFabOp | null
-- catalog.resolveSchema(name, depth?: number): object | null
-- catalog.searchCli(q, limit?): CliCommand[]
-- catalog.searchSamples(q, opts?: { platform?: "pc"|"console", category?, limit? }): Sample[]
+- find(query, opts?: { in?: ("playfab"|"cli"|"docs"|"samples"|"publishing")[], limit?: number }): Promise<Hit[]>
+- describe(id: string, depth?: number): Promise<string>  // TS signature for PlayFab op ("Admin.GetTitleData"), "cli:<cmd>", "doc:<path>", or "sample:<name>"
+- catalog.services(): Promise<{ service, count, readCount, writeCount }[]>
+- catalog.searchPlayFab(q, opts?: { service?, effect?, entraOnly?, limit? }): Promise<PlayFabOp[]>
+- catalog.getOp(idOrPath): Promise<PlayFabOp | null>
+- catalog.resolveSchema(name, depth?: number): Promise<object | null>
+- catalog.searchCli(q, limit?): Promise<CliCommand[]>
+- catalog.searchSamples(q, opts?: { platform?: "pc"|"console", category?, limit? }): Promise<Sample[]>
 - docs.search(q, opts?: { limit?, live?: boolean }): Promise<Hit[]>
 - docs.read(path, opts?: { maxChars?: number }): Promise<{ path, url, content, truncated }>
 - gdk.editions() / gdk.resolve({ edition?, platform? })
 - gdk.headers.find({ symbol, edition?, platform?: "pc"|"xbox", limit? })
+- gdk.headers.diff({ symbol, from, to, platform?: "pc"|"xbox" })
+- gdk.headers.parity({ symbols: string[], edition? })
 - gdk.docs.search({ query, edition?, limit? }) / gdk.docs.read({ id, edition?, maxChars? })
 - gdk.hresult(code: string | number): Promise<HResultInfo>
 - gdk.samples.find({ query, platform?: "pc"|"console", limit? })
-- gdk.gameConfig(opts?: { path?: string }): Promise<GameConfigReport>  // inspect & validate MicrosoftGame.config
+- gdk.gameConfig(opts?: { path?: string }): Promise<GameConfigReport>
 - gdk.buildPlan({ solution, edition?, platform?, configuration?, vs? })
 
 Example:
 async () => {
-  const hits = find("title data", { in: ["playfab"], limit: 5 });
-  return { hits, sig: describe("Admin.GetTitleData") };
+  const hits = await find("title data", { in: ["playfab"], limit: 5 });
+  return { hits, sig: await describe("Admin.GetTitleData") };
 }`;
 
-export const EXECUTE_TOOL_DESCRIPTION = `Execute JavaScript (async arrow function or function body returning a value) with authenticated Xbox/PlayFab/CLI/GDK capabilities. Superset of \`search\` globals, plus:
+export const EXECUTE_TOOL_DESCRIPTION = `Execute JavaScript (async arrow function or body returning a value) with authenticated Xbox/PlayFab/CLI/GDK capabilities. Superset of \`search\` globals, plus:
 
 - playfab.request(path: string, body?: object, opts?: { titleId?: string, transport?: "auto"|"direct"|"cli" }): Promise<{ data, transport, titleId, path }>
-- playfab.paginate(path: string, body?: object, opts?: { titleId?, tokenField?, itemsField?, maxPages?, maxItems? }): Promise<{ items, pagesFetched, more, continuationToken? }>
+- playfab.paginate(path: string, body?: object, opts?: { titleId?, tokenField?, itemsField?, maxPages?, maxItems? }): Promise<{ items, pagesFetched, more, truncatedInPage?, continuationToken? }>
 - playfab.<service>.<Op>(body?, opts?)  // e.g. playfab.admin.GetTitleData({ Keys: ["motd"] })
 - xbox.status(): Promise<any>  // xbox auth status
 - xbox.context(): Promise<any> // xbox context get
 - xbox.describe(command?: string): Promise<string>  // xbox --skill or <cmd> --help
 - xbox.call(argv: string[], opts?: { bodyFileJson?: object }): Promise<any>  // direct execFile with --no-input --output json-compact
-- results.get(resultId: string): any  // retrieve spilled/truncated output from an earlier call for in-sandbox filtering
+- results.get(resultId: string): Promise<any>  // retrieve spilled/truncated output from an earlier local call
 
-Security: Credentials are host-injected and never exposed to guest code. Read-only by default (set XBOX_CODEMODE_ALLOW_WRITES=1 for mutations). Offline GDK docs default to permissioned-type: public only.
+Security: Credentials are host-injected (including automatic SecretKey -> Title EntityToken exchange for modern PlayFab Entity/Economy/MPS APIs) and never exposed to guest code. Read-only by default (set XBOX_CODEMODE_ALLOW_WRITES=1 for mutations). Offline GDK docs default to permissioned-type: public only.
 
 Example:
 async () => {
@@ -57,7 +68,7 @@ async () => {
   return res.data;
 }`;
 
-const CODE_MODE_TOOLS: Tool[] = [
+export const CODE_MODE_TOOLS: Tool[] = [
   {
     name: "search",
     description: SEARCH_TOOL_DESCRIPTION,
@@ -112,11 +123,11 @@ const CODE_MODE_TOOLS: Tool[] = [
   },
 ];
 
-const LITE_MODE_TOOLS: Tool[] = [
+export const LITE_MODE_TOOLS: Tool[] = [
   {
     name: "search_xbox",
     description:
-      "Search across 763 PlayFab REST operations, Xbox CLI commands, Xbox docs (717 pages), and GDK samples. Returns compact hits with paste-ready IDs.",
+      "Search across 763 PlayFab REST operations, Xbox CLI commands, Xbox docs (717 pages), publishing/certification guides, and GDK samples.",
     inputSchema: {
       type: "object",
       properties: {
@@ -152,7 +163,7 @@ const LITE_MODE_TOOLS: Tool[] = [
   {
     name: "execute_playfab",
     description:
-      "Call a PlayFab REST endpoint through the authenticated host broker. Read-only by default unless XBOX_CODEMODE_ALLOW_WRITES=1 is set on the server.",
+      "Call a PlayFab REST endpoint through the authenticated host broker (auto-exchanges Title EntityToken when needed). Read-only by default unless XBOX_CODEMODE_ALLOW_WRITES=1 is set.",
     inputSchema: {
       type: "object",
       properties: {
@@ -164,6 +175,70 @@ const LITE_MODE_TOOLS: Tool[] = [
       additionalProperties: false,
     },
     annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: true },
+  },
+];
+
+// Zero tool-schema token cost: loaded only when the user invokes a slash prompt.
+export const XBOX_PROMPTS: Prompt[] = [
+  {
+    name: "xbox-diagnose-hresult",
+    description: "Decode an Xbox/GDK HRESULT, inspect matching docs & MicrosoftGame.config, and pinpoint remediation steps.",
+    arguments: [
+      { name: "code", description: "HRESULT hex (e.g. 0x8015DC12) or signed 32-bit decimal.", required: true },
+    ],
+  },
+  {
+    name: "xbox-port-api",
+    description: "Verify GDK API availability across PC vs Xbox console headers, check edition diffs, and find matching Xbox-GDK-Samples.",
+    arguments: [
+      { name: "symbol", description: "GDK C/C++ symbol or API name (e.g. XUserAddAsync).", required: true },
+      { name: "fromEdition", description: "Optional source GDK edition to diff from (e.g. 251000).", required: false },
+      { name: "toEdition", description: "Optional target GDK edition to diff to (e.g. 261000).", required: false },
+    ],
+  },
+  {
+    name: "gdk-cert-preflight",
+    description: "Run a read-only Xbox certification preflight: inspect MicrosoftGame.config, publishing guides, and HRESULT/XAsync/PLM checklist.",
+    arguments: [
+      { name: "configPath", description: "Optional relative path to MicrosoftGame.config.", required: false },
+    ],
+  },
+  {
+    name: "playfab-audit-title",
+    description: "Run a read-only PlayFab title audit (TitleData, segments, Economy v2/MPS summary) using one compact execute call.",
+    arguments: [
+      { name: "titleId", description: "Optional PlayFab TitleId override.", required: false },
+    ],
+  },
+];
+
+const STATIC_RESOURCES: Resource[] = [
+  {
+    uri: "xbox://env",
+    name: "Xbox Code Mode Environment",
+    description: "Live availability of PlayFab, Xbox CLI, local GDK editions, NDA mode, and catalog counts.",
+    mimeType: "application/json",
+  },
+  {
+    uri: "xbox://catalog/services",
+    name: "PlayFab Service Catalog Summary",
+    description: "All 20 compiled PlayFab API services with operation, read, and write counts.",
+    mimeType: "application/json",
+  },
+  {
+    uri: "xbox://project/gameconfig",
+    name: "MicrosoftGame.config Preflight Report",
+    description: "Parsed MicrosoftGame.config manifest and validation diagnostics for the current project.",
+    mimeType: "application/json",
+  },
+];
+
+const RESOURCE_TEMPLATES: ResourceTemplate[] = [
+  {
+    uriTemplate: "xbox://hresult/{code}",
+    name: "Xbox / GDK HRESULT Decoder",
+    description: "Decode any hex (0x8015DC12) or signed decimal HRESULT via xberror.exe or the built-in public table.",
+    mimeType: "application/json",
   },
 ];
 
@@ -183,6 +258,8 @@ export function createXboxMcpServer(opts: CreateXboxMcpServerOptions): {
   const catalog = opts.catalog ?? new XboxCatalog();
   const spillStore = new ResultSpillStore(24);
   const useCodeMode = Boolean(opts.executor) && opts.providers.mode !== "worker-lite";
+  // Stateless HTTP Workers cannot guarantee follow-up requests hit the same isolate memory.
+  const activeSpillStore = opts.providers.mode === "local" ? spillStore : undefined;
 
   const getEnvSummary = (): EnvSummary => ({
     mode: opts.providers.mode,
@@ -204,15 +281,18 @@ export function createXboxMcpServer(opts: CreateXboxMcpServerOptions): {
   const server = new Server(
     {
       name: "xbox-codemode",
-      version: opts.version ?? "0.1.0",
+      version: opts.version ?? XBOX_CODEMODE_VERSION,
     },
     {
       capabilities: {
         tools: {},
+        prompts: {},
+        resources: {},
       },
     },
   );
 
+  // --- Tools ---
   server.setRequestHandler(ListToolsRequestSchema, async () => ({
     tools: useCodeMode ? CODE_MODE_TOOLS : LITE_MODE_TOOLS,
   }));
@@ -239,7 +319,7 @@ export function createXboxMcpServer(opts: CreateXboxMcpServerOptions): {
         catalog,
         providers: opts.providers,
         getEnvSummary,
-        spillStore,
+        spillStore: activeSpillStore,
         allowAuthenticated: !isSearchOnly,
       });
 
@@ -255,7 +335,7 @@ export function createXboxMcpServer(opts: CreateXboxMcpServerOptions): {
 
       const text = formatToolOutput(res.value, {
         maxTokens: opts.providers.maxTokens ?? 6000,
-        spillStore,
+        spillStore: activeSpillStore,
         logs: res.logs,
       });
       return { content: [{ type: "text", text }] };
@@ -325,6 +405,156 @@ export function createXboxMcpServer(opts: CreateXboxMcpServerOptions): {
     }
   });
 
+  // --- Prompts (zero tool-schema token cost) ---
+  server.setRequestHandler(ListPromptsRequestSchema, async () => ({
+    prompts: XBOX_PROMPTS,
+  }));
+
+  server.setRequestHandler(GetPromptRequestSchema, async (request) => {
+    const promptName = request.params.name;
+    const pArgs = request.params.arguments ?? {};
+
+    if (promptName === "xbox-diagnose-hresult") {
+      const code = String(pArgs.code ?? "0x8015DC12");
+      return {
+        description: `Diagnose Xbox/GDK HRESULT ${code}`,
+        messages: [
+          {
+            role: "user",
+            content: {
+              type: "text",
+              text: [
+                `Diagnose Xbox/GDK HRESULT \`${code}\` using \`xbox-codemode\`.`,
+                `1. Call \`search\` to run: \`async () => ({ hr: await gdk.hresult(${JSON.stringify(code)}), docs: await find(${JSON.stringify(code)}, { in: ["docs"], limit: 5 }), config: await gdk.gameConfig().catch(e => ({ unavailable: e.message })) })\`.`,
+                `2. Explain the root cause concisely, check whether \`MicrosoftGame.config\` or sandbox/auth state matches the failure, and list the exact next verification command.`,
+              ].join("\n"),
+            },
+          },
+        ],
+      };
+    }
+
+    if (promptName === "xbox-port-api") {
+      const symbol = String(pArgs.symbol ?? "XUserAddAsync");
+      const fromEdition = pArgs.fromEdition ? String(pArgs.fromEdition) : undefined;
+      const toEdition = pArgs.toEdition ? String(pArgs.toEdition) : undefined;
+      return {
+        description: `Check GDK API parity and samples for ${symbol}`,
+        messages: [
+          {
+            role: "user",
+            content: {
+              type: "text",
+              text: [
+                `Audit GDK API \`${symbol}\` using \`xbox-codemode\` \`search\`:`,
+                `- Check PC vs Xbox console header parity via \`await gdk.headers.parity({ symbols: [${JSON.stringify(symbol)}] })\` and inspect exact declarations with \`await gdk.headers.find({ symbol: ${JSON.stringify(symbol)}, platform: "pc" })\` and \`platform: "xbox"\`.`,
+                ...(fromEdition && toEdition
+                  ? [`- Diff editions via \`await gdk.headers.diff({ symbol: ${JSON.stringify(symbol)}, from: ${JSON.stringify(fromEdition)}, to: ${JSON.stringify(toEdition)} })\`.`]
+                  : []),
+                `- Find matching official sample code via \`await gdk.samples.find({ query: ${JSON.stringify(symbol)}, limit: 5 })\`.`,
+                `- Report platform availability, required \`#ifdef\` guards, async lifetime/cleanup rules, and sample links.`,
+              ].join("\n"),
+            },
+          },
+        ],
+      };
+    }
+
+    if (promptName === "gdk-cert-preflight") {
+      const cfgArg = pArgs.configPath ? `{ path: ${JSON.stringify(String(pArgs.configPath))} }` : "";
+      return {
+        description: "Run Xbox certification preflight",
+        messages: [
+          {
+            role: "user",
+            content: {
+              type: "text",
+              text: [
+                `Run a read-only Xbox certification preflight using \`xbox-codemode\` \`search\`:`,
+                `1. Inspect \`MicrosoftGame.config\` via \`await gdk.gameConfig(${cfgArg})\`.`,
+                `2. Pull relevant publishing/certification guides via \`await find("certify package store", { in: ["publishing"], limit: 8 })\`.`,
+                `3. Summarize blocking manifest issues (with HRESULTs), missing IDs, and key runtime checks (HRESULT handling, XAsync lifetime/cancellation, handle leaks \`0x89240105\`, PLM suspend/resume, user sign-out).`,
+              ].join("\n"),
+            },
+          },
+        ],
+      };
+    }
+
+    if (promptName === "playfab-audit-title") {
+      const titleOpt = pArgs.titleId ? `, { titleId: ${JSON.stringify(String(pArgs.titleId))} }` : "";
+      return {
+        description: "Run a read-only PlayFab title audit",
+        messages: [
+          {
+            role: "user",
+            content: {
+              type: "text",
+              text: [
+                `Run a read-only PlayFab title audit in one \`execute\` call:`,
+                `- Inspect \`env.playfab\` to confirm transport/titleId.`,
+                `- Call \`await playfab.request("/Admin/GetTitleData", {}${titleOpt})\` and \`await playfab.request("/Admin/GetAllSegments", {}${titleOpt})\`.`,
+                `- Summarize title data keys (redacting any sensitive values), segment count, and any auth/config gaps.`,
+              ].join("\n"),
+            },
+          },
+        ],
+      };
+    }
+
+    throw new Error(`Unknown prompt: ${promptName}`);
+  });
+
+  // --- Resources (zero tool-schema token cost) ---
+  server.setRequestHandler(ListResourcesRequestSchema, async () => ({
+    resources: STATIC_RESOURCES,
+  }));
+
+  server.setRequestHandler(ListResourceTemplatesRequestSchema, async () => ({
+    resourceTemplates: RESOURCE_TEMPLATES,
+  }));
+
+  server.setRequestHandler(ReadResourceRequestSchema, async (request) => {
+    const uri = request.params.uri;
+
+    if (uri === "xbox://env") {
+      return {
+        contents: [{ uri, mimeType: "application/json", text: JSON.stringify(getEnvSummary(), null, 2) }],
+      };
+    }
+    if (uri === "xbox://catalog/services") {
+      return {
+        contents: [{ uri, mimeType: "application/json", text: JSON.stringify(catalog.listPlayFabServices(), null, 2) }],
+      };
+    }
+    if (uri === "xbox://project/gameconfig") {
+      try {
+        if (!opts.providers.gdk?.gameConfig) {
+          throw { source: "gdk", code: "GDK_NOT_AVAILABLE", message: "MicrosoftGame.config inspection is only available in local stdio mode." };
+        }
+        const report = await opts.providers.gdk.gameConfig();
+        return {
+          contents: [{ uri, mimeType: "application/json", text: JSON.stringify(report, null, 2) }],
+        };
+      } catch (err) {
+        return {
+          contents: [{ uri, mimeType: "application/json", text: JSON.stringify({ error: normalizeError(err, "gdk") }, null, 2) }],
+        };
+      }
+    }
+    if (uri.startsWith("xbox://hresult/")) {
+      const code = decodeURIComponent(uri.slice("xbox://hresult/".length));
+      const info = opts.providers.gdk
+        ? await opts.providers.gdk.hresult(code)
+        : lookupBuiltinHResult(code);
+      return {
+        contents: [{ uri, mimeType: "application/json", text: JSON.stringify(info ?? { error: `Invalid HRESULT: ${code}` }, null, 2) }],
+      };
+    }
+
+    throw new Error(`Unknown resource URI: ${uri}`);
+  });
+
   return { server, catalog, getEnvSummary, spillStore };
 }
 
@@ -340,7 +570,7 @@ export function buildSandboxBindings(params: {
   catalog: XboxCatalog;
   providers: ServerProviders;
   getEnvSummary: () => EnvSummary;
-  spillStore: ResultSpillStore;
+  spillStore?: ResultSpillStore;
   allowAuthenticated: boolean;
 }): Record<string, HostFunction> {
   const { catalog, providers, getEnvSummary, spillStore, allowAuthenticated } = params;
@@ -407,6 +637,14 @@ export function buildSandboxBindings(params: {
       providers.gdk
         ? providers.gdk.findHeaders((opts ?? {}) as Parameters<NonNullable<ServerProviders["gdk"]>["findHeaders"]>[0])
         : missingGdk("headers.find")(),
+    __gdkDiffHeaders: (opts: unknown) =>
+      providers.gdk?.diffHeaders
+        ? providers.gdk.diffHeaders((opts ?? {}) as Parameters<NonNullable<NonNullable<ServerProviders["gdk"]>["diffHeaders"]>>[0])
+        : missingGdk("headers.diff")(),
+    __gdkHeaderParity: (opts: unknown) =>
+      providers.gdk?.headerParity
+        ? providers.gdk.headerParity((opts ?? {}) as Parameters<NonNullable<NonNullable<ServerProviders["gdk"]>["headerParity"]>>[0])
+        : missingGdk("headers.parity")(),
     __gdkSearchDocs: (opts: unknown) =>
       providers.gdk
         ? providers.gdk.searchDocs((opts ?? {}) as Parameters<NonNullable<ServerProviders["gdk"]>["searchDocs"]>[0])
@@ -444,7 +682,7 @@ export function buildSandboxBindings(params: {
         ? providers.gdk.buildPlan((opts ?? {}) as Parameters<NonNullable<ServerProviders["gdk"]>["buildPlan"]>[0])
         : missingGdk("buildPlan")(),
 
-    __resultsGet: (id: unknown) => spillStore.get(String(id ?? "")) ?? null,
+    __resultsGet: (id: unknown) => (spillStore ? (spillStore.get(String(id ?? "")) ?? null) : null),
 
     // Authenticated capabilities (blocked inside `search`)
     __playfabRequest: allowAuthenticated
@@ -498,11 +736,6 @@ export function buildSandboxBindings(params: {
   return bindings;
 }
 
-/**
- * Shared guest bootstrap prelude that wraps the host RPC functions into ergonomic namespaces
- * (`env`, `find`, `describe`, `catalog`, `docs`, `gdk`, `playfab`, `xbox`, `results`)
- * for both QuickJS and Cloudflare Dynamic Workers.
- */
 export const GUEST_RUNTIME_PRELUDE = `
 const env = await __host("__getEnv");
 const find = (q, opts) => __host("__find", q, opts);
@@ -525,6 +758,8 @@ const gdk = {
   resolve: (opts) => __host("__gdkResolve", opts),
   headers: {
     find: (opts) => __host("__gdkFindHeaders", opts),
+    diff: (opts) => __host("__gdkDiffHeaders", opts),
+    parity: (opts) => __host("__gdkHeaderParity", opts),
   },
   docs: {
     search: (opts) => __host("__gdkSearchDocs", opts),

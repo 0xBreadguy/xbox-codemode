@@ -6,6 +6,8 @@ const HEX8_RE = /^[0-9A-Fa-f]{8}$/;
 const PLACEHOLDER_TITLE_IDS = new Set(["00000000", "FFFFFFFF", "DEADBEEF", "12345678"]);
 const GUID_RE = /^[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12}$/;
 const MSA_HEX_RE = /^[0-9A-Fa-f]{16}$/;
+const VERSION4_RE = /^\d+\.\d+\.\d+\.\d+$/;
+const STORE_ID_RE = /^[A-Za-z0-9]{12}$/;
 
 export function parseMicrosoftGameConfig(xml: string, filePath: string): GameConfigReport {
   // Strip XML comments so commented-out tags don't trigger false matches
@@ -41,6 +43,12 @@ export function parseMicrosoftGameConfig(xml: string, filePath: string): GameCon
       code: "MISSING_IDENTITY",
       message: "<Identity Name=... Publisher=... Version=... /> is incomplete or missing.",
       hresult: "0x89245110",
+    });
+  } else if (identityAttrs.Version && !VERSION4_RE.test(identityAttrs.Version)) {
+    issues.push({
+      severity: "error",
+      code: "MALFORMED_IDENTITY_VERSION",
+      message: `Identity Version="${identityAttrs.Version}" must be a 4-part version (e.g. 1.0.0.0) for MSIXVC packaging.`,
     });
   }
 
@@ -90,6 +98,20 @@ export function parseMicrosoftGameConfig(xml: string, filePath: string): GameCon
       code: "MISSING_STORE_ID",
       message: "No <StoreId> configured. Required for Microsoft Store licensing, DLC, and XStore APIs.",
     });
+  } else if (!STORE_ID_RE.test(storeId)) {
+    issues.push({
+      severity: "error",
+      code: "MALFORMED_STORE_ID",
+      message: `<StoreId>${storeId}</StoreId> should be a 12-character alphanumeric Store ID from Partner Center.`,
+    });
+  }
+
+  if (scid && !GUID_RE.test(scid)) {
+    issues.push({
+      severity: "error",
+      code: "MALFORMED_SCID",
+      message: `<SCID>${scid}</SCID> must be a lowercase GUID (xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx).`,
+    });
   }
 
   if (executables.length === 0) {
@@ -127,23 +149,18 @@ export function locateAndInspectGameConfig(
   explicitPath?: string,
 ): GameConfigReport {
   const canonicalRoot = realpathSync(workspaceRoot);
-  let targetPath: string | undefined;
+  let candidatePath: string | undefined;
 
   if (explicitPath) {
-    const candidate = resolve(canonicalRoot, explicitPath);
-    if (!existsSync(candidate)) {
+    candidatePath = resolve(canonicalRoot, explicitPath);
+    if (!existsSync(candidatePath)) {
       throw makeConfigError("GAME_CONFIG_NOT_FOUND", `MicrosoftGame.config not found at "${explicitPath}".`);
     }
-    const realTarget = realpathSync(candidate);
-    if (realTarget !== canonicalRoot && !realTarget.startsWith(canonicalRoot + sep)) {
-      throw makeConfigError("PATH_ESCAPE_BLOCKED", `Refused to read MicrosoftGame.config outside workspace root.`);
-    }
-    targetPath = realTarget;
   } else {
-    targetPath = findGameConfigInDir(canonicalRoot, 3);
+    candidatePath = findGameConfigInDir(canonicalRoot, 3);
   }
 
-  if (!targetPath) {
+  if (!candidatePath) {
     throw makeConfigError(
       "GAME_CONFIG_NOT_FOUND",
       `No MicrosoftGame.config found under "${canonicalRoot}".`,
@@ -151,8 +168,17 @@ export function locateAndInspectGameConfig(
     );
   }
 
-  const xml = readFileSync(targetPath, "utf8");
-  return parseMicrosoftGameConfig(xml, targetPath);
+  // Always canonicalize and enforce workspace containment (including auto-discovered symlinks!)
+  const realTarget = realpathSync(candidatePath);
+  if (realTarget !== canonicalRoot && !realTarget.startsWith(canonicalRoot + sep)) {
+    throw makeConfigError(
+      "PATH_ESCAPE_BLOCKED",
+      `Refused to read MicrosoftGame.config outside workspace root.`,
+    );
+  }
+
+  const xml = readFileSync(realTarget, "utf8");
+  return parseMicrosoftGameConfig(xml, realTarget);
 }
 
 export function findGameConfigInDir(dir: string, maxDepth: number): string | undefined {
@@ -191,10 +217,10 @@ function extractTagAttrs(xml: string, tag: string): Record<string, string> | und
 
 function parseAttrs(raw: string): Record<string, string> {
   const out: Record<string, string> = {};
-  const re = /([A-Za-z_][A-Za-z0-9_:-]*)\s*=\s*"([^"]*)"/g;
+  const re = /([A-Za-z_][A-Za-z0-9_:-]*)\s*=\s*(?:"([^"]*)"|'([^']*)')/g;
   let m: RegExpExecArray | null;
   while ((m = re.exec(raw)) !== null) {
-    if (m[1]) out[m[1]] = m[2] ?? "";
+    if (m[1]) out[m[1]] = m[2] ?? m[3] ?? "";
   }
   return out;
 }

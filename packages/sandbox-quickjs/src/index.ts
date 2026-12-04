@@ -25,6 +25,7 @@ function loadQuickJs(): Promise<QuickJSWASMModule> {
 
 const MAX_LOG_LINES = 100;
 const MAX_HOST_CALLS = 64;
+const MAX_CONCURRENT_HOST_CALLS = 4;
 const MAX_IPC_BYTES = 8 * 1024 * 1024;
 
 export class QuickJsExecutor implements Executor {
@@ -57,6 +58,22 @@ export class QuickJsExecutor implements Executor {
     const trackedHandles: QuickJSHandle[] = [];
     let settled = false;
     let hostCallCount = 0;
+    let activeHostCalls = 0;
+    const hostWaiters: Array<() => void> = [];
+    const acquireHostSlot = async (): Promise<boolean> => {
+      while (activeHostCalls >= MAX_CONCURRENT_HOST_CALLS) {
+        if (settled || timedOut) return false;
+        await new Promise<void>((r) => hostWaiters.push(r));
+      }
+      if (settled || timedOut) return false;
+      activeHostCalls++;
+      return true;
+    };
+    const releaseHostSlot = () => {
+      activeHostCalls = Math.max(0, activeHostCalls - 1);
+      const next = hostWaiters.shift();
+      if (next) next();
+    };
 
     let resolveOuter!: (value: ExecuteResult) => void;
     const outerPromise = new Promise<ExecuteResult>((res) => {
@@ -66,6 +83,7 @@ export class QuickJsExecutor implements Executor {
     const finish = (result: ExecuteResult) => {
       if (settled) return;
       settled = true;
+      while (hostWaiters.length > 0) hostWaiters.shift()?.();
       resolveOuter(result);
     };
 
@@ -182,7 +200,17 @@ export class QuickJsExecutor implements Executor {
         }
 
         Promise.resolve()
-          .then(() => targetFn(...parsedArgs))
+          .then(async () => {
+            const acquired = await acquireHostSlot();
+            if (!acquired || settled || timedOut) {
+              throw { source: "sandbox", code: "EXECUTION_TIMEOUT", message: "Host call cancelled after timeout." };
+            }
+            try {
+              return await targetFn(...parsedArgs);
+            } finally {
+              releaseHostSlot();
+            }
+          })
           .then(
             (resVal) => {
               if (settled) return;
