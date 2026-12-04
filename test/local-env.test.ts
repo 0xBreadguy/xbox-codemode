@@ -1,0 +1,296 @@
+import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { strToU8, zipSync } from "fflate";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { XboxCatalog } from "@xbox-mcp/core";
+import { GdkLocalProvider, PlayFabHttpProvider, XboxCliProvider } from "@xbox-mcp/providers/node";
+
+describe("Local GDK, Xbox CLI & PlayFab broker", () => {
+  const catalog = new XboxCatalog();
+  let fixtureRoot: string;
+  let gameDkRoot: string;
+  let fakeBinDir: string;
+  let fakeXboxPath: string;
+  let fakeXbErrorPath: string;
+
+  beforeAll(() => {
+    fixtureRoot = mkdtempSync(join(tmpdir(), "xbox-mcp-test-"));
+    gameDkRoot = join(fixtureRoot, "gdk");
+    fakeBinDir = join(fixtureRoot, "bin");
+    mkdirSync(fakeBinDir, { recursive: true });
+
+    // Create synthetic GDK editions 261000 and 251000
+    const pcInc = join(gameDkRoot, "261000", "windows", "include");
+    const xboxInc = join(gameDkRoot, "261000", "xbox", "include");
+    const docDir = join(gameDkRoot, "261000", "xbox", "documentation");
+    mkdirSync(pcInc, { recursive: true });
+    mkdirSync(xboxInc, { recursive: true });
+    mkdirSync(docDir, { recursive: true });
+    mkdirSync(join(gameDkRoot, "251000", "windows", "include"), { recursive: true });
+
+    writeFileSync(
+      join(pcInc, "XUser.h"),
+      [
+        "#pragma once",
+        "#ifdef WINAPI_FAMILY_GAMES",
+        "/// Adds an Xbox user asynchronously to the game session.",
+        "STDAPI XUserAddAsync(XUserAddOptions options, XAsyncBlock* async);",
+        "#endif",
+      ].join("\n"),
+    );
+
+    writeFileSync(
+      join(xboxInc, "XConsoleOnly.h"),
+      [
+        "#pragma once",
+        "/// Scarlett-only console telemetry helper.",
+        "STDAPI XConsoleOnlyTelemetryStart(uint32_t flags);",
+      ].join("\n"),
+    );
+
+    // Build real GDKDocumentationMarkdown.zip with public, private, secret, missing, and traversal entries
+    const zipData = zipSync({
+      "guides/public-xuser.md": strToU8(
+        "---\ntitle: Public XUser Guide\npermissioned-type: public\n---\n# Public XUser Guide\nCall XUserAddAsync on startup.",
+      ),
+      "guides/private-devkit.md": strToU8(
+        "---\ntitle: Confidential DevKit Setup\npermissioned-type: private\n---\n# Confidential DevKit Setup\nTOP_PRIVATE_MARKER_123",
+      ),
+      "guides/secret-hardware.md": strToU8(
+        "---\ntitle: Secret Hardware Spec\npermissioned-type: secret\n---\n# Secret Hardware Spec\nTOP_SECRET_MARKER_999",
+      ),
+      "guides/untagged.md": strToU8("---\ntitle: Missing Classification\n---\nUNTAGGED_MARKER"),
+      "../escape.md": strToU8("---\ntitle: Escape\npermissioned-type: public\n---\nESCAPE_MARKER"),
+    });
+    writeFileSync(join(docDir, "GDKDocumentationMarkdown.zip"), zipData);
+
+    // Fake `xberror` binary
+    fakeXbErrorPath = join(fakeBinDir, "xberror");
+    writeFileSync(
+      fakeXbErrorPath,
+      `#!/usr/bin/env node
+const code = process.argv[2] || "";
+if (code.toUpperCase() === "0X8015DC12") {
+  console.log("0x8015DC12: XO_E_NO_ACCESS_TO_SANDBOX - User lacks access to sandbox (from xberror)");
+} else {
+  process.exit(1);
+}
+`,
+    );
+    chmodSync(fakeXbErrorPath, 0o755);
+
+    // Fake `xbox` CLI binary
+    fakeXboxPath = join(fakeBinDir, "xbox");
+    writeFileSync(
+      fakeXboxPath,
+      `#!/usr/bin/env node
+const fs = require("node:fs");
+const args = process.argv.slice(2);
+if (args[0] === "--skill") {
+  console.log("# Fake Xbox CLI Skill");
+  process.exit(0);
+}
+if (args[0] === "auth" && args[1] === "status") {
+  console.log(JSON.stringify({ signedIn: true, username: "dev@studio.test", token: "should-be-redacted" }));
+  process.exit(0);
+}
+if (args[0] === "seller" && args[1] === "list") {
+  console.log(JSON.stringify([{ sellerId: "S1", name: "Bread Studio" }]));
+  process.exit(0);
+}
+if (args[0] === "playfab" && args[1] === "api") {
+  const bodyIdx = args.indexOf("--body-file");
+  const bodyText = bodyIdx >= 0 ? fs.readFileSync(args[bodyIdx + 1], "utf8") : "{}";
+  console.log(JSON.stringify({ apiPath: args[2], receivedBody: JSON.parse(bodyText), Data: { Motd: "Hello Xbox" } }));
+  process.exit(0);
+}
+console.error("Unsupported fake command: " + args.join(" "));
+process.exit(2);
+`,
+    );
+    chmodSync(fakeXboxPath, 0o755);
+  });
+
+  afterAll(() => {
+    rmSync(fixtureRoot, { recursive: true, force: true });
+  });
+
+  it("discovers pinned GDK editions and separates PC vs Xbox console headers", async () => {
+    const gdk = new GdkLocalProvider({
+      catalog,
+      gameDkRoot,
+      pinnedEdition: "261000",
+      xberrorPath: fakeXbErrorPath,
+      confidentiality: "public-only",
+    });
+
+    const eds = await gdk.editions();
+    expect(eds.editions).toEqual(["261000", "251000"]);
+    expect(eds.pinned).toBe("261000");
+
+    const pcHits = await gdk.findHeaders({ symbol: "XUserAddAsync", platform: "pc" });
+    expect(pcHits).toHaveLength(1);
+    expect(pcHits[0]?.kind).toBe("declaration");
+    expect(pcHits[0]?.file).toBe("XUser.h");
+    expect(pcHits[0]?.docComment).toContain("Adds an Xbox user asynchronously");
+    expect(pcHits[0]?.guards).toContain("#ifdef WINAPI_FAMILY_GAMES");
+
+    const consoleOnPc = await gdk.findHeaders({ symbol: "XConsoleOnlyTelemetryStart", platform: "pc" });
+    expect(consoleOnPc).toHaveLength(0);
+
+    const consoleOnXbox = await gdk.findHeaders({ symbol: "XConsoleOnlyTelemetryStart", platform: "xbox" });
+    expect(consoleOnXbox).toHaveLength(1);
+    expect(consoleOnXbox[0]?.file).toBe("XConsoleOnly.h");
+  });
+
+  it("strictly enforces GDKX NDA permissioned-type filtering on zip offline docs", async () => {
+    const publicOnly = new GdkLocalProvider({
+      catalog,
+      gameDkRoot,
+      pinnedEdition: "261000",
+      confidentiality: "public-only",
+    });
+
+    const allPublic = await publicOnly.searchDocs({ query: "" });
+    expect(allPublic.map((d) => d.id)).toEqual(["guides/public-xuser.md"]);
+    expect(await publicOnly.searchDocs({ query: "TOP_PRIVATE_MARKER_123" })).toEqual([]);
+    expect(await publicOnly.searchDocs({ query: "TOP_SECRET_MARKER_999" })).toEqual([]);
+    expect(await publicOnly.searchDocs({ query: "UNTAGGED_MARKER" })).toEqual([]);
+    expect(await publicOnly.searchDocs({ query: "ESCAPE_MARKER" })).toEqual([]);
+
+    await expect(publicOnly.readDoc({ id: "guides/private-devkit.md" })).rejects.toMatchObject({
+      code: "DOC_NOT_FOUND_OR_RESTRICTED",
+    });
+
+    const privateAllowed = new GdkLocalProvider({
+      catalog,
+      gameDkRoot,
+      pinnedEdition: "261000",
+      confidentiality: "private-enabled",
+    });
+    const privSearch = await privateAllowed.searchDocs({ query: "" });
+    expect(privSearch.map((d) => d.id).sort()).toEqual(["guides/private-devkit.md", "guides/public-xuser.md"]);
+    // secret and untagged still excluded!
+    expect(await privateAllowed.searchDocs({ query: "TOP_SECRET_MARKER_999" })).toEqual([]);
+  });
+
+  it("uses xberror when present and falls back to built-in HRESULT table cleanly", async () => {
+    const gdk = new GdkLocalProvider({
+      catalog,
+      gameDkRoot,
+      pinnedEdition: "261000",
+      xberrorPath: fakeXbErrorPath,
+      confidentiality: "public-only",
+    });
+
+    const fromXbError = await gdk.hresult("0x8015DC12");
+    expect(fromXbError.source).toBe("xberror");
+    expect(fromXbError.name).toBe("XO_E_NO_ACCESS_TO_SANDBOX");
+
+    const fromFallback = await gdk.hresult("0x89240100");
+    expect(fromFallback.source).toBe("builtin");
+    expect(fromFallback.name).toBe("E_GAMERUNTIME_NOT_INITIALIZED");
+
+    const plan = await gdk.buildPlan({ solution: "MyGame.sln", configuration: "Release" });
+    expect(plan.command).toContain("GamingDesktopVars.cmd");
+    expect(plan.command).toContain("261000");
+    expect(plan.command).toContain("msbuild");
+  });
+
+  it("wraps xbox CLI safely with read-only enforcement, --body-file, and secret redaction", async () => {
+    const cli = new XboxCliProvider({
+      catalog,
+      allowWrites: false,
+      binaryPath: fakeXboxPath,
+    });
+
+    const auth = (await cli.status()) as Record<string, unknown>;
+    expect(auth.signedIn).toBe(true);
+    expect(auth.token).toBe("[REDACTED]");
+
+    const sellers = await cli.call(["seller", "list"]);
+    expect(sellers).toEqual([{ sellerId: "S1", name: "Bread Studio" }]);
+
+    // Mutating CLI command blocked in read-only mode
+    await expect(cli.call(["playtest", "delete", "--id", "123"])).rejects.toMatchObject({
+      source: "policy",
+      code: "WRITE_BLOCKED",
+    });
+
+    // Interactive login blocked
+    await expect(cli.call(["auth", "login"])).rejects.toMatchObject({
+      source: "policy",
+      code: "INTERACTIVE_CLI_BLOCKED",
+    });
+
+    // PlayFab Entra CLI delegation works for read ops
+    const pfViaCli = new PlayFabHttpProvider({
+      catalog,
+      titleId: "ABC12",
+      allowWrites: false,
+      cliDelegator: cli,
+    });
+    const res = await pfViaCli.request({ path: "/Admin/GetTitleData", body: { Keys: ["Motd"] } });
+    expect(res.transport).toBe("entra-cli");
+    expect(res.data).toMatchObject({ apiPath: "/Admin/GetTitleData", Data: { Motd: "Hello Xbox" } });
+  });
+
+  it("enforces host-only auth, write blocking, token-op blocking, 429 retry, and pagination on PlayFab HTTP", async () => {
+    const seenUrls: string[] = [];
+    const seenHeaders: Array<Record<string, string>> = [];
+    let attempt = 0;
+
+    const mockFetch: typeof fetch = async (input, init) => {
+      const url = String(input);
+      seenUrls.push(url);
+      seenHeaders.push((init?.headers ?? {}) as Record<string, string>);
+      const body = JSON.parse(String(init?.body ?? "{}")) as Record<string, unknown>;
+
+      if (url.endsWith("/Admin/GetTitleData")) {
+        if (attempt++ === 0) {
+          return new Response(JSON.stringify({ retryAfterSeconds: 1, errorMessage: "Slow down" }), { status: 429 });
+        }
+        return new Response(JSON.stringify({ code: 200, data: { Data: { Version: "2" } } }), { status: 200 });
+      }
+      if (url.endsWith("/Admin/GetAllSegments")) {
+        const token = body.ContinuationToken;
+        if (!token) {
+          return new Response(JSON.stringify({ data: { Segments: [{ Id: "1" }, { Id: "2" }], ContinuationToken: "page2" } }), { status: 200 });
+        }
+        return new Response(JSON.stringify({ data: { Segments: [{ Id: "3" }] } }), { status: 200 });
+      }
+      return new Response("{}", { status: 200 });
+    };
+
+    const pf = new PlayFabHttpProvider({
+      catalog,
+      titleId: "AB12C",
+      secretKey: "super-secret-host-only",
+      allowWrites: false,
+      fetchImpl: mockFetch,
+    });
+
+    // Token-minting endpoint ALWAYS blocked
+    await expect(pf.request({ path: "/Authentication/GetEntityToken" })).rejects.toMatchObject({
+      code: "BLOCKED_CREDENTIAL_OP",
+    });
+
+    // Write endpoint blocked in read-only mode
+    await expect(pf.request({ path: "/Admin/SetTitleData", body: { Key: "a", Value: "b" } })).rejects.toMatchObject({
+      code: "WRITE_BLOCKED",
+    });
+
+    // Read op succeeds after single 429 retry with host-injected X-SecretKey
+    const readRes = await pf.request({ path: "/Admin/GetTitleData", body: { Keys: ["Version"] } });
+    expect(readRes.data).toEqual({ Data: { Version: "2" } });
+    expect(seenUrls[0]).toBe("https://ab12c.playfabapi.com/Admin/GetTitleData");
+    expect(seenHeaders[0]?.["X-SecretKey"]).toBe("super-secret-host-only");
+
+    // Pagination helper combines pages cleanly
+    const paged = await pf.paginate({ path: "/Admin/GetAllSegments", maxPages: 5 });
+    expect(paged.items).toEqual([{ Id: "1" }, { Id: "2" }, { Id: "3" }]);
+    expect(paged.pagesFetched).toBe(2);
+    expect(paged.more).toBe(false);
+  });
+});

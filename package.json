@@ -1,0 +1,33 @@
+{
+  "name": "xbox-mcp-monorepo",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "description": "One-stop Code Mode MCP server for Xbox, PlayFab, Xbox CLI, and GDK development — local-first stdio + BYO Cloudflare Worker.",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/0xBreadguy/xbox-mcp.git"
+  },
+  "scripts": {
+    "compile:catalog": "pnpm --filter @xbox-mcp/spec run compile",
+    "build": "pnpm --filter @xbox-mcp/core build && pnpm --filter @xbox-mcp/providers build && pnpm --filter @xbox-mcp/sandbox-quickjs build && pnpm --filter xbox-mcp build",
+    "typecheck": "pnpm -r run typecheck",
+    "test": "vitest run",
+    "check:core-neutral": "esbuild packages/core/src/index.ts --bundle --platform=neutral --format=esm --main-fields=module,main --outfile=/tmp/xbox-mcp-core-neutral.mjs && esbuild packages/providers/src/index.ts --bundle --platform=neutral --format=esm --main-fields=module,main --outfile=/tmp/xbox-mcp-providers-neutral.mjs",
+    "check:worker-dry-run": "pnpm --filter @xbox-mcp/worker run dry-run"
+  },
+  "devDependencies": {
+    "@modelcontextprotocol/sdk": "^1.12.1",
+    "@types/node": "^22.10.0",
+    "@xbox-mcp/core": "workspace:*",
+    "@xbox-mcp/providers": "workspace:*",
+    "@xbox-mcp/sandbox-quickjs": "workspace:*",
+    "esbuild": "^0.25.0",
+    "fflate": "^0.8.2",
+    "tsup": "^8.4.0",
+    "tsx": "^4.19.3",
+    "typescript": "^5.8.2",
+    "vitest": "^3.1.1"
+  }
+}

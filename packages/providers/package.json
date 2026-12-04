@@ -1,0 +1,25 @@
+{
+  "name": "@xbox-mcp/providers",
+  "version": "0.1.0",
+  "type": "module",
+  "license": "MIT",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    },
+    "./node": {
+      "types": "./dist/node.d.ts",
+      "import": "./dist/node.js"
+    }
+  },
+  "files": ["dist"],
+  "scripts": {
+    "build": "tsup src/index.ts --format esm --dts --clean --platform neutral && tsup src/node.ts --format esm --dts --platform node",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "@xbox-mcp/core": "workspace:*",
+    "fflate": "^0.8.2"
+  }
+}
