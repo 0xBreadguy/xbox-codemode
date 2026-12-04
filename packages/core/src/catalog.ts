@@ -168,7 +168,7 @@ export class XboxCatalog {
 
   find(
     query: string,
-    opts: { in?: Array<"playfab" | "cli" | "docs" | "samples">; limit?: number } = {},
+    opts: { in?: Array<"playfab" | "cli" | "docs" | "samples" | "publishing">; limit?: number } = {},
   ): ToolHit[] {
     const scopes = new Set(opts.in ?? ["playfab", "cli", "docs", "samples"]);
     const limit = Math.min(Math.max(opts.limit ?? 15, 1), 60);
@@ -219,8 +219,9 @@ export class XboxCatalog {
       }
     }
 
-    if (scopes.has("docs")) {
-      for (const d of this.searchDocs(query, { limit: Math.min(limit, 10) })) {
+    if (scopes.has("docs") || scopes.has("publishing")) {
+      const section = scopes.has("publishing") && !scopes.has("docs") ? "publishing" : undefined;
+      for (const d of this.searchDocs(query, { section, limit: Math.min(limit, 12) })) {
         const score = scoreFields(tokens, [
           { text: d.title, weight: 5 },
           { text: d.path, weight: 3.5 },

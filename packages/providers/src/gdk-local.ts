@@ -10,12 +10,14 @@ import {
   parseGdkPermissionedType,
   type ConfidentialityTier,
   type EnvSummary,
+  type GameConfigReport,
   type GdkProvider,
   type GdkSampleEntry,
   type HResultInfo,
   type XboxCatalog,
   type XboxErrorEnvelope,
-} from "@xbox-mcp/core";
+} from "@xbox-codemode/core";
+import { locateAndInspectGameConfig } from "./game-config.js";
 import { resolveExecutable } from "./xbox-cli.js";
 
 const execFileAsync = promisify(execFile);
@@ -33,6 +35,7 @@ export interface GdkLocalProviderOptions {
   docsDir?: string;
   samplesDir?: string;
   xberrorPath?: string;
+  workspaceRoot?: string;
   confidentiality: EnvSummary["confidentiality"];
 }
 
@@ -55,15 +58,23 @@ export class GdkLocalProvider implements GdkProvider {
   private readonly docIndexCache = new Map<string, IndexedGdkDoc[]>();
 
   constructor(private readonly opts: GdkLocalProviderOptions) {
-    const rawRoot = opts.gameDkRoot ?? process.env.XBOX_MCP_GAMEDK_ROOT ?? process.env.GameDK;
+    const rawRoot =
+      opts.gameDkRoot ??
+      process.env.XBOX_CODEMODE_GAMEDK_ROOT ??
+      process.env.XBOX_MCP_GAMEDK_ROOT ??
+      process.env.GameDK;
     this.root = rawRoot && existsSync(rawRoot) ? realpathSync(rawRoot) : undefined;
-    this.pinnedEdition = opts.pinnedEdition ?? process.env.XBOX_MCP_GDK_EDITION;
+    this.pinnedEdition =
+      opts.pinnedEdition ?? process.env.XBOX_CODEMODE_GDK_EDITION ?? process.env.XBOX_MCP_GDK_EDITION;
     this.defaultPlatform = opts.defaultPlatform ?? "pc";
-    this.docsDirOverride = opts.docsDir ?? process.env.XBOX_MCP_GDK_DOCS_DIR;
-    this.samplesDir = opts.samplesDir ?? process.env.XBOX_MCP_GDK_SAMPLES_DIR;
+    this.docsDirOverride =
+      opts.docsDir ?? process.env.XBOX_CODEMODE_GDK_DOCS_DIR ?? process.env.XBOX_MCP_GDK_DOCS_DIR;
+    this.samplesDir =
+      opts.samplesDir ?? process.env.XBOX_CODEMODE_GDK_SAMPLES_DIR ?? process.env.XBOX_MCP_GDK_SAMPLES_DIR;
 
     const xberrorCandidate =
       opts.xberrorPath ??
+      process.env.XBOX_CODEMODE_XBERROR_PATH ??
       process.env.XBOX_MCP_XBERROR_PATH ??
       (this.root ? findXbErrorInRoot(this.root) : undefined);
     this.xberrorBinary = resolveExecutable(xberrorCandidate, "xberror");
@@ -74,7 +85,7 @@ export class GdkLocalProvider implements GdkProvider {
       return {
         available: false,
         reason:
-          "No local GDK installation detected (GameDK / XBOX_MCP_GAMEDK_ROOT unset). Built-in HRESULT lookup and public GDK samples catalog still work.",
+          "No local GDK installation detected (GameDK / XBOX_CODEMODE_GAMEDK_ROOT unset). Built-in HRESULT lookup, MicrosoftGame.config inspection, and public GDK samples catalog still work.",
       };
     }
     const editions = this.discoverEditions();
@@ -397,6 +408,11 @@ export class GdkLocalProvider implements GdkProvider {
     });
   }
 
+  async gameConfig(opts: { path?: string } = {}): Promise<GameConfigReport> {
+    const root = this.opts.workspaceRoot ?? process.cwd();
+    return locateAndInspectGameConfig(root, opts.path);
+  }
+
   async buildPlan(opts: {
     solution: string;
     edition?: string;
@@ -426,7 +442,7 @@ export class GdkLocalProvider implements GdkProvider {
       command,
       notes: [
         "Run GamingDesktopVars.cmd and msbuild in the same cmd process (environment variables do not persist across separate commands).",
-        "xbox-mcp generates the build invocation rather than running arbitrary host builds inside the MCP sandbox.",
+        "xbox-codemode generates the build invocation rather than running arbitrary host builds inside the MCP sandbox.",
       ],
     };
   }

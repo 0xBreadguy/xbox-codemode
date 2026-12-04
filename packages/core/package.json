@@ -1,8 +1,14 @@
 {
-  "name": "@xbox-mcp/core",
+  "name": "@xbox-codemode/core",
   "version": "0.1.0",
   "type": "module",
   "license": "MIT",
+  "description": "Runtime-agnostic core for xbox-codemode (catalog, policy, NDA gates, HRESULTs, MCP Code Mode & Lite Mode).",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/0xBreadguy/xbox-codemode.git",
+    "directory": "packages/core"
+  },
   "main": "./dist/index.js",
   "types": "./dist/index.d.ts",
   "exports": {
@@ -12,6 +18,9 @@
     }
   },
   "files": ["dist"],
+  "publishConfig": {
+    "access": "public"
+  },
   "scripts": {
     "build": "tsup src/index.ts --format esm --dts --clean --platform neutral",
     "typecheck": "tsc --noEmit"

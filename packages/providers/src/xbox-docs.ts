@@ -1,4 +1,4 @@
-import type { DocsProvider, EnvSummary, ToolHit, XboxCatalog, XboxErrorEnvelope } from "@xbox-mcp/core";
+import type { DocsProvider, EnvSummary, ToolHit, XboxCatalog, XboxErrorEnvelope } from "@xbox-codemode/core";
 
 const DOCS_ORIGIN = "https://docs.xbox.com";
 const DOCS_MCP_URL = `${DOCS_ORIGIN}/mcp`;
@@ -72,7 +72,7 @@ export class XboxDocsProvider implements DocsProvider {
     }
 
     const res = await this.fetchFn(mdUrl, {
-      headers: { Accept: "text/markdown, text/plain", "User-Agent": "xbox-mcp/0.1.0" },
+      headers: { Accept: "text/markdown, text/plain", "User-Agent": "xbox-codemode/0.1.0" },
       redirect: "follow",
     });
 
@@ -114,7 +114,7 @@ export class XboxDocsProvider implements DocsProvider {
       headers: {
         "Content-Type": "application/json",
         Accept: "application/json, text/event-stream",
-        "User-Agent": "xbox-mcp/0.1.0",
+        "User-Agent": "xbox-codemode/0.1.0",
       },
       body: JSON.stringify({
         jsonrpc: "2.0",

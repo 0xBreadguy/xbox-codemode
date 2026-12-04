@@ -10,5 +10,9 @@ export default defineConfig({
   banner: {
     js: "#!/usr/bin/env node",
   },
-  noExternal: ["@xbox-mcp/core", "@xbox-mcp/providers", "@xbox-mcp/sandbox-quickjs"],
+  noExternal: [
+    "@xbox-codemode/core",
+    "@xbox-codemode/providers",
+    "@xbox-codemode/sandbox-quickjs",
+  ],
 });

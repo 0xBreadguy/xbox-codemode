@@ -3,8 +3,14 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { strToU8, zipSync } from "fflate";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { XboxCatalog } from "@xbox-mcp/core";
-import { GdkLocalProvider, PlayFabHttpProvider, XboxCliProvider } from "@xbox-mcp/providers/node";
+import { XboxCatalog } from "@xbox-codemode/core";
+import {
+  GdkLocalProvider,
+  parseMicrosoftGameConfig,
+  PlayFabHttpProvider,
+  XboxCliProvider,
+} from "@xbox-codemode/providers/node";
+import { runProjectInit } from "../packages/cli/src/init.js";
 
 describe("Local GDK, Xbox CLI & PlayFab broker", () => {
   const catalog = new XboxCatalog();
@@ -65,12 +71,11 @@ describe("Local GDK, Xbox CLI & PlayFab broker", () => {
     });
     writeFileSync(join(docDir, "GDKDocumentationMarkdown.zip"), zipData);
 
-    // Fake `xberror` binary
-    fakeXbErrorPath = join(fakeBinDir, "xberror");
+    // Fake `xberror` binary (cross-platform Linux/macOS/Windows)
+    const xbErrorScript = join(fakeBinDir, "xberror.cjs");
     writeFileSync(
-      fakeXbErrorPath,
-      `#!/usr/bin/env node
-const code = process.argv[2] || "";
+      xbErrorScript,
+      `const code = process.argv[2] || "";
 if (code.toUpperCase() === "0X8015DC12") {
   console.log("0x8015DC12: XO_E_NO_ACCESS_TO_SANDBOX - User lacks access to sandbox (from xberror)");
 } else {
@@ -78,14 +83,20 @@ if (code.toUpperCase() === "0X8015DC12") {
 }
 `,
     );
-    chmodSync(fakeXbErrorPath, 0o755);
+    if (process.platform === "win32") {
+      fakeXbErrorPath = join(fakeBinDir, "xberror.cmd");
+      writeFileSync(fakeXbErrorPath, `@echo off\r\n"${process.execPath}" "${xbErrorScript}" %*\r\n`);
+    } else {
+      fakeXbErrorPath = join(fakeBinDir, "xberror");
+      writeFileSync(fakeXbErrorPath, `#!/bin/sh\nexec "${process.execPath}" "${xbErrorScript}" "$@"\n`);
+      chmodSync(fakeXbErrorPath, 0o755);
+    }
 
-    // Fake `xbox` CLI binary
-    fakeXboxPath = join(fakeBinDir, "xbox");
+    // Fake `xbox` CLI binary (cross-platform Linux/macOS/Windows)
+    const xboxScript = join(fakeBinDir, "xbox.cjs");
     writeFileSync(
-      fakeXboxPath,
-      `#!/usr/bin/env node
-const fs = require("node:fs");
+      xboxScript,
+      `const fs = require("node:fs");
 const args = process.argv.slice(2);
 if (args[0] === "--skill") {
   console.log("# Fake Xbox CLI Skill");
@@ -109,7 +120,14 @@ console.error("Unsupported fake command: " + args.join(" "));
 process.exit(2);
 `,
     );
-    chmodSync(fakeXboxPath, 0o755);
+    if (process.platform === "win32") {
+      fakeXboxPath = join(fakeBinDir, "xbox.cmd");
+      writeFileSync(fakeXboxPath, `@echo off\r\n"${process.execPath}" "${xboxScript}" %*\r\n`);
+    } else {
+      fakeXboxPath = join(fakeBinDir, "xbox");
+      writeFileSync(fakeXboxPath, `#!/bin/sh\nexec "${process.execPath}" "${xboxScript}" "$@"\n`);
+      chmodSync(fakeXboxPath, 0o755);
+    }
   });
 
   afterAll(() => {
@@ -292,5 +310,63 @@ process.exit(2);
     expect(paged.items).toEqual([{ Id: "1" }, { Id: "2" }, { Id: "3" }]);
     expect(paged.pagesFetched).toBe(2);
     expect(paged.more).toBe(false);
+  });
+
+  it("parses and validates MicrosoftGame.config and bootstraps a project via init", async () => {
+    const projectDir = join(fixtureRoot, "sample-game");
+    mkdirSync(projectDir, { recursive: true });
+    writeFileSync(join(projectDir, "SampleGame.sln"), "Microsoft Visual Studio Solution File");
+    writeFileSync(
+      join(projectDir, "MicrosoftGame.config"),
+      `<?xml version="1.0" encoding="utf-8"?>
+<Game configVersion="1">
+  <Identity Name="Bread.SampleGame" Publisher="CN=Bread" Version="1.0.0.0" />
+  <TitleId>75B12345</TitleId>
+  <ShellVisuals DefaultDisplayName="Sample Game" />
+  <ExecutableList>
+    <Executable Name="SampleGame.exe" TargetDeviceFamily="PC" />
+  </ExecutableList>
+</Game>`,
+    );
+
+    const gdk = new GdkLocalProvider({
+      catalog,
+      gameDkRoot,
+      pinnedEdition: "261000",
+      workspaceRoot: projectDir,
+      confidentiality: "public-only",
+    });
+
+    const report = await gdk.gameConfig();
+    expect(report.titleId).toBe("75B12345");
+    expect(report.displayName).toBe("Sample Game");
+    expect(report.executables).toEqual([{ name: "SampleGame.exe", targetDeviceFamily: "PC" }]);
+    // Missing MSAAppId when TitleId is set should flag E_GAMEUSER_NO_MSAAPPID (0x89245115)
+    expect(report.issues.some((i) => i.code === "MISSING_MSA_APP_ID" && i.hresult === "0x89245115")).toBe(true);
+
+    // Path traversal outside workspace root is blocked
+    await expect(gdk.gameConfig({ path: "../gdk/261000/windows/include/XUser.h" })).rejects.toMatchObject({
+      code: "PATH_ESCAPE_BLOCKED",
+    });
+
+    // Clean XML without issues
+    const cleanReport = parseMicrosoftGameConfig(
+      `<Game><Identity Name="A" Publisher="CN=B" Version="1.0.0.0" /><TitleId>75B12345</TitleId><MSAAppId>0000000040123456</MSAAppId><StoreId>9NBLGGH4NNS1</StoreId><ExecutableList><Executable Name="Game.exe" /></ExecutableList></Game>`,
+      "MicrosoftGame.config",
+    );
+    expect(cleanReport.issues).toEqual([]);
+
+    // Project init dry-run then write then skip existing
+    const dry = await runProjectInit({ cwd: projectDir, client: "vscode", dryRun: true, gdk });
+    expect(dry.edition).toBe("261000");
+    expect(dry.solution).toBe("SampleGame.sln");
+    expect(dry.titleId).toBe("75B12345");
+    expect(dry.actions.every((a) => a.status === "would-write")).toBe(true);
+
+    const written = await runProjectInit({ cwd: projectDir, client: "vscode", gdk });
+    expect(written.actions.every((a) => a.status === "written")).toBe(true);
+
+    const skipped = await runProjectInit({ cwd: projectDir, client: "vscode", gdk });
+    expect(skipped.actions.every((a) => a.status === "skipped-exists")).toBe(true);
   });
 });

@@ -14,7 +14,7 @@ export const SEARCH_TOOL_DESCRIPTION = `Run read-only JavaScript (async arrow fu
 
 Available globals:
 - env: runtime availability ({ mode, allowWrites, confidentiality, playfab, cli, gdk, docs, catalog })
-- find(query, opts?: { in?: ("playfab"|"cli"|"docs"|"samples")[], limit?: number }): Hit[]
+- find(query, opts?: { in?: ("playfab"|"cli"|"docs"|"samples"|"publishing")[], limit?: number }): Hit[]
 - describe(id: string, depth?: number): string  // TS signature for PlayFab op ("Admin.GetTitleData"), "cli:<cmd>", "doc:<path>", or "sample:<name>"
 - catalog.services(): { service, count, readCount, writeCount }[]
 - catalog.searchPlayFab(q, opts?: { service?, effect?, entraOnly?, limit? }): PlayFabOp[]
@@ -29,6 +29,7 @@ Available globals:
 - gdk.docs.search({ query, edition?, limit? }) / gdk.docs.read({ id, edition?, maxChars? })
 - gdk.hresult(code: string | number): Promise<HResultInfo>
 - gdk.samples.find({ query, platform?: "pc"|"console", limit? })
+- gdk.gameConfig(opts?: { path?: string }): Promise<GameConfigReport>  // inspect & validate MicrosoftGame.config
 - gdk.buildPlan({ solution, edition?, platform?, configuration?, vs? })
 
 Example:
@@ -48,7 +49,7 @@ export const EXECUTE_TOOL_DESCRIPTION = `Execute JavaScript (async arrow functio
 - xbox.call(argv: string[], opts?: { bodyFileJson?: object }): Promise<any>  // direct execFile with --no-input --output json-compact
 - results.get(resultId: string): any  // retrieve spilled/truncated output from an earlier call for in-sandbox filtering
 
-Security: Credentials are host-injected and never exposed to guest code. Read-only by default (set XBOX_MCP_ALLOW_WRITES=1 for mutations). Offline GDK docs default to permissioned-type: public only.
+Security: Credentials are host-injected and never exposed to guest code. Read-only by default (set XBOX_CODEMODE_ALLOW_WRITES=1 for mutations). Offline GDK docs default to permissioned-type: public only.
 
 Example:
 async () => {
@@ -122,8 +123,8 @@ const LITE_MODE_TOOLS: Tool[] = [
         query: { type: "string", description: "Search query (e.g. 'title data', 'XUser', 'matchmaking')." },
         scope: {
           type: "array",
-          items: { type: "string", enum: ["playfab", "cli", "docs", "samples"] },
-          description: "Optional domains to search (defaults to all).",
+          items: { type: "string", enum: ["playfab", "cli", "docs", "samples", "publishing"] },
+          description: "Optional domains to search (defaults to playfab, cli, docs, samples; use 'publishing' for certification/publishing guides).",
         },
         limit: { type: "number", description: "Maximum results (default 15, max 50)." },
         liveDocs: { type: "boolean", description: "When true, also query docs.xbox.com/mcp live search." },
@@ -151,7 +152,7 @@ const LITE_MODE_TOOLS: Tool[] = [
   {
     name: "execute_playfab",
     description:
-      "Call a PlayFab REST endpoint through the authenticated host broker. Read-only by default unless XBOX_MCP_ALLOW_WRITES=1 is set on the server.",
+      "Call a PlayFab REST endpoint through the authenticated host broker. Read-only by default unless XBOX_CODEMODE_ALLOW_WRITES=1 is set on the server.",
     inputSchema: {
       type: "object",
       properties: {
@@ -202,7 +203,7 @@ export function createXboxMcpServer(opts: CreateXboxMcpServerOptions): {
 
   const server = new Server(
     {
-      name: "xbox-mcp",
+      name: "xbox-codemode",
       version: opts.version ?? "0.1.0",
     },
     {
@@ -265,7 +266,7 @@ export function createXboxMcpServer(opts: CreateXboxMcpServerOptions): {
       if (name === "search_xbox") {
         const query = String(args.query ?? "");
         const scope = Array.isArray(args.scope)
-          ? (args.scope as Array<"playfab" | "cli" | "docs" | "samples">)
+          ? (args.scope as Array<"playfab" | "cli" | "docs" | "samples" | "publishing">)
           : undefined;
         const limit = typeof args.limit === "number" ? args.limit : 15;
         const hits = catalog.find(query, { in: scope, limit });
@@ -349,7 +350,7 @@ export function buildSandboxBindings(params: {
       source: "gdk",
       code: "GDK_NOT_AVAILABLE",
       message: `gdk.${method} is unavailable in ${providers.mode} mode.`,
-      hint: "Run xbox-mcp locally via stdio on a machine with GDK (or XBOX_MCP_GAMEDK_ROOT) configured.",
+      hint: "Run xbox-codemode locally via stdio on a machine with GDK (or XBOX_CODEMODE_GAMEDK_ROOT) configured.",
     };
   };
 
@@ -358,7 +359,7 @@ export function buildSandboxBindings(params: {
       source: "xbox-cli",
       code: "CLI_NOT_AVAILABLE",
       message: `xbox.${method} is unavailable in ${providers.mode} mode.`,
-      hint: "Run xbox-mcp locally via stdio with the Xbox CLI (`xbox`) installed.",
+      hint: "Run xbox-codemode locally via stdio with the Xbox CLI (`xbox`) installed.",
     };
   };
 
@@ -434,6 +435,10 @@ export function buildSandboxBindings(params: {
         githubUrl: `https://github.com/microsoft/Xbox-GDK-Samples/tree/main/${s.path}`,
       }));
     },
+    __gdkGameConfig: (opts?: unknown) =>
+      providers.gdk?.gameConfig
+        ? providers.gdk.gameConfig((opts ?? {}) as { path?: string })
+        : missingGdk("gameConfig")(),
     __gdkBuildPlan: (opts: unknown) =>
       providers.gdk
         ? providers.gdk.buildPlan((opts ?? {}) as Parameters<NonNullable<ServerProviders["gdk"]>["buildPlan"]>[0])
@@ -529,6 +534,7 @@ const gdk = {
   samples: {
     find: (opts) => __host("__gdkFindSamples", opts),
   },
+  gameConfig: (opts) => __host("__gdkGameConfig", opts),
   buildPlan: (opts) => __host("__gdkBuildPlan", opts),
 };
 const results = {

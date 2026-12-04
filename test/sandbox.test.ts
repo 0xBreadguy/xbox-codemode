@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { QuickJsExecutor } from "@xbox-mcp/sandbox-quickjs";
+import { QuickJsExecutor } from "@xbox-codemode/sandbox-quickjs";
 
 describe("QuickJS WASM sandbox security & isolation", () => {
   const executor = new QuickJsExecutor();

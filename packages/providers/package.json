@@ -1,8 +1,14 @@
 {
-  "name": "@xbox-mcp/providers",
+  "name": "@xbox-codemode/providers",
   "version": "0.1.0",
   "type": "module",
   "license": "MIT",
+  "description": "PlayFab HTTP, docs.xbox.com proxy, Xbox CLI, and local GDK providers for xbox-codemode.",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/0xBreadguy/xbox-codemode.git",
+    "directory": "packages/providers"
+  },
   "exports": {
     ".": {
       "types": "./dist/index.d.ts",
@@ -14,12 +20,15 @@
     }
   },
   "files": ["dist"],
+  "publishConfig": {
+    "access": "public"
+  },
   "scripts": {
     "build": "tsup src/index.ts --format esm --dts --clean --platform neutral && tsup src/node.ts --format esm --dts --platform node",
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {
-    "@xbox-mcp/core": "workspace:*",
+    "@xbox-codemode/core": "workspace:*",
     "fflate": "^0.8.2"
   }
 }

@@ -1,5 +1,5 @@
 {
-  "name": "@xbox-mcp/sandbox-quickjs",
+  "name": "@xbox-codemode/sandbox-quickjs",
   "version": "0.1.0",
   "type": "module",
   "license": "MIT",
@@ -17,7 +17,7 @@
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {
-    "@xbox-mcp/core": "workspace:*",
+    "@xbox-codemode/core": "workspace:*",
     "quickjs-emscripten": "^0.31.0"
   }
 }

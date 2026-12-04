@@ -12,8 +12,8 @@ describe("Local MCP stdio E2E (dist/cli.js)", () => {
       args: [CLI_ENTRY],
       env: {
         ...process.env,
-        XBOX_MCP_OFFLINE_DOCS_ONLY: "1",
-        XBOX_MCP_MAX_TOKENS: "500",
+        XBOX_CODEMODE_OFFLINE_DOCS_ONLY: "1",
+        XBOX_CODEMODE_MAX_TOKENS: "500",
       },
     });
 

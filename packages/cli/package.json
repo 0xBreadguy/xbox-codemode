@@ -1,26 +1,31 @@
 {
-  "name": "xbox-mcp",
+  "name": "xbox-codemode",
   "version": "0.1.0",
   "type": "module",
-  "description": "One-stop Code Mode MCP server for Xbox, PlayFab (740+ endpoints), Xbox CLI, Xbox Docs, and local GDK development.",
+  "description": "One-stop Code Mode MCP server for Xbox, PlayFab (763 REST APIs), Xbox CLI, Xbox Docs, and local GDK development.",
+  "keywords": ["xbox", "gdk", "playfab", "mcp", "codemode", "ai-agents", "game-development"],
   "license": "MIT",
   "repository": {
     "type": "git",
-    "url": "https://github.com/0xBreadguy/xbox-mcp.git"
+    "url": "https://github.com/0xBreadguy/xbox-codemode.git",
+    "directory": "packages/cli"
   },
   "bin": {
-    "xbox-mcp": "./dist/cli.js"
+    "xbox-codemode": "./dist/cli.js"
   },
   "files": ["dist"],
+  "publishConfig": {
+    "access": "public"
+  },
   "scripts": {
     "build": "tsup",
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {
     "@modelcontextprotocol/sdk": "^1.12.1",
-    "@xbox-mcp/core": "workspace:*",
-    "@xbox-mcp/providers": "workspace:*",
-    "@xbox-mcp/sandbox-quickjs": "workspace:*",
+    "@xbox-codemode/core": "workspace:*",
+    "@xbox-codemode/providers": "workspace:*",
+    "@xbox-codemode/sandbox-quickjs": "workspace:*",
     "fflate": "^0.8.2",
     "quickjs-emscripten": "^0.31.0",
     "zod": "^3.24.2"

@@ -1,0 +1,48 @@
+name: Release to npm
+
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: read
+  id-token: write
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          registry-url: https://registry.npmjs.org
+          cache: pnpm
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Build & verify
+        run: |
+          pnpm run build
+          pnpm run typecheck
+          pnpm run check:core-neutral
+          pnpm run check:worker-dry-run
+          pnpm run test
+
+      - name: Publish @xbox-codemode/core
+        run: pnpm --filter @xbox-codemode/core publish --access public --provenance --no-git-checks
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+
+      - name: Publish @xbox-codemode/providers
+        run: pnpm --filter @xbox-codemode/providers publish --access public --provenance --no-git-checks
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+
+      - name: Publish xbox-codemode CLI
+        run: pnpm --filter xbox-codemode publish --access public --provenance --no-git-checks
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}

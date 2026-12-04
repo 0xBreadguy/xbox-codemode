@@ -53,7 +53,7 @@ export function checkPlayFabPolicy(
     throw policyError(
       "WRITE_BLOCKED",
       `Operation "${op.id}" (${op.path}) is classified as a write/mutating operation and server is in read-only mode.`,
-      "Set XBOX_MCP_ALLOW_WRITES=1 to opt into mutating operations.",
+      "Set XBOX_CODEMODE_ALLOW_WRITES=1 to opt into mutating operations.",
     );
   }
 }
@@ -97,7 +97,7 @@ export function validateXboxCliArgs(
       throw policyError(
         "WRITE_BLOCKED",
         `Flag "${arg}" is blocked in read-only mode.`,
-        "Set XBOX_MCP_ALLOW_WRITES=1 to permit confirmation/mutating CLI flags.",
+        "Set XBOX_CODEMODE_ALLOW_WRITES=1 to permit confirmation/mutating CLI flags.",
       );
     }
   }
@@ -142,7 +142,7 @@ export function validateXboxCliArgs(
       throw policyError(
         "WRITE_BLOCKED",
         `Command "xbox ${top} ${sub}" is not in the read-only allowlist.`,
-        "Set XBOX_MCP_ALLOW_WRITES=1 to opt into mutating xbox CLI commands.",
+        "Set XBOX_CODEMODE_ALLOW_WRITES=1 to opt into mutating xbox CLI commands.",
       );
     }
     if (top === "pc" && sub === "sandbox" && sub2 !== "get") {

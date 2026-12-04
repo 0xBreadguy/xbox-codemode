@@ -12,7 +12,7 @@ import {
   type Executor,
   type HostFunction,
   type XboxErrorEnvelope,
-} from "@xbox-mcp/core";
+} from "@xbox-codemode/core";
 
 let quickJsModulePromise: Promise<QuickJSWASMModule> | null = null;
 
@@ -252,7 +252,7 @@ export class QuickJsExecutor implements Executor {
 
       // 4. Build wrapped guest script
       const wrappedScript = buildGuestWrapper(code);
-      const evalRes = vm.evalCode(wrappedScript, "xbox-mcp-guest.js");
+      const evalRes = vm.evalCode(wrappedScript, "xbox-codemode-guest.js");
 
       if (evalRes.error) {
         const dumped = vm.dump(evalRes.error);

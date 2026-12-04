@@ -13,7 +13,7 @@ import {
   type XboxCatalog,
   type XboxCliProvider as IXboxCliProvider,
   type XboxErrorEnvelope,
-} from "@xbox-mcp/core";
+} from "@xbox-codemode/core";
 import type { PlayFabCliDelegator } from "./playfab-http.js";
 
 const execFileAsync = promisify(execFile);
@@ -30,7 +30,10 @@ export class XboxCliProvider implements IXboxCliProvider, PlayFabCliDelegator {
   private readonly timeoutMs: number;
 
   constructor(private readonly opts: XboxCliProviderOptions) {
-    this.binary = resolveExecutable(opts.binaryPath ?? process.env.XBOX_MCP_CLI_PATH, "xbox");
+    this.binary = resolveExecutable(
+      opts.binaryPath ?? process.env.XBOX_CODEMODE_CLI_PATH ?? process.env.XBOX_MCP_CLI_PATH,
+      "xbox",
+    );
     this.timeoutMs = opts.timeoutMs ?? 20_000;
   }
 
@@ -42,7 +45,7 @@ export class XboxCliProvider implements IXboxCliProvider, PlayFabCliDelegator {
     if (!this.binary) {
       return {
         available: false,
-        reason: "Xbox CLI (`xbox`) not found on PATH. Install it or set XBOX_MCP_CLI_PATH.",
+        reason: "Xbox CLI (`xbox`) not found on PATH. Install it or set XBOX_CODEMODE_CLI_PATH.",
       };
     }
     return {
@@ -131,7 +134,7 @@ export class XboxCliProvider implements IXboxCliProvider, PlayFabCliDelegator {
       throw makeCliError(
         "CLI_NOT_INSTALLED",
         "Xbox CLI (`xbox`) is not installed or not on PATH.",
-        "Install the Xbox CLI or set XBOX_MCP_CLI_PATH, or use PLAYFAB_SECRET_KEY for direct PlayFab API calls.",
+        "Install the Xbox CLI or set XBOX_CODEMODE_CLI_PATH, or use PLAYFAB_SECRET_KEY for direct PlayFab API calls.",
       );
     }
 

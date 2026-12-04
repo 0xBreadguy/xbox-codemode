@@ -1,11 +1,11 @@
 {
   "$schema": "node_modules/wrangler/config-schema.json",
-  "name": "xbox-mcp",
+  "name": "xbox-codemode",
   "main": "src/index.ts",
   "compatibility_date": "2025-04-01",
   "compatibility_flags": ["nodejs_compat"],
   "vars": {
-    "XBOX_MCP_ALLOW_WRITES": "0",
-    "XBOX_MCP_MAX_TOKENS": "6000"
+    "XBOX_CODEMODE_ALLOW_WRITES": "0",
+    "XBOX_CODEMODE_MAX_TOKENS": "6000"
   }
 }

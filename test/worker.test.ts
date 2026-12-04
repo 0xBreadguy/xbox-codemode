@@ -19,7 +19,7 @@ describe("BYO Cloudflare Worker (Lite Mode & Auth Guard)", () => {
     const res = await worker.fetch(new Request("https://xbox-mcp.example.workers.dev/"), {});
     expect(res.status).toBe(200);
     const json = (await res.json()) as Record<string, unknown>;
-    expect(json.name).toBe("xbox-mcp");
+    expect(json.name).toBe("xbox-codemode");
     expect(json.mode).toBe("worker-lite");
 
     const health = await worker.fetch(new Request("https://xbox-mcp.example.workers.dev/health"), {});
@@ -53,10 +53,10 @@ describe("BYO Cloudflare Worker (Lite Mode & Auth Guard)", () => {
 
     const worker = createWorkerHandler(mockFetch);
     const env: WorkerEnv = {
-      XBOX_MCP_BEARER_TOKEN: "top-secret-bearer-token",
+      XBOX_CODEMODE_BEARER_TOKEN: "top-secret-bearer-token",
       PLAYFAB_TITLE_ID: "AB12C",
       PLAYFAB_SECRET_KEY: "pf-secret",
-      XBOX_MCP_OFFLINE_DOCS_ONLY: "1",
+      XBOX_CODEMODE_OFFLINE_DOCS_ONLY: "1",
     };
 
     // Unauthenticated rejected with 401

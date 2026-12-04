@@ -4,7 +4,7 @@ import {
   type ExecuteResult,
   type Executor,
   type HostFunction,
-} from "@xbox-mcp/core";
+} from "@xbox-codemode/core";
 
 export interface WorkerLoaderBinding {
   load(spec: {

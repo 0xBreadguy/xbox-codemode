@@ -9,7 +9,7 @@ import {
   type PlayFabProvider,
   type XboxCatalog,
   type XboxErrorEnvelope,
-} from "@xbox-mcp/core";
+} from "@xbox-codemode/core";
 
 export interface PlayFabCliDelegator {
   isAvailable(): boolean;
@@ -128,7 +128,7 @@ export class PlayFabHttpProvider implements PlayFabProvider {
     const headers: Record<string, string> = {
       "Content-Type": "application/json",
       Accept: "application/json",
-      "User-Agent": "xbox-mcp/0.1.0",
+      "User-Agent": "xbox-codemode/0.1.0",
     };
 
     let transportUsed: "direct-secret" | "direct-entity" = "direct-secret";

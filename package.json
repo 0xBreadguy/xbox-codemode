@@ -1,28 +1,28 @@
 {
-  "name": "xbox-mcp-monorepo",
+  "name": "xbox-codemode-monorepo",
   "private": true,
   "version": "0.1.0",
   "type": "module",
-  "description": "One-stop Code Mode MCP server for Xbox, PlayFab, Xbox CLI, and GDK development — local-first stdio + BYO Cloudflare Worker.",
+  "description": "One-stop Code Mode MCP server for Xbox, PlayFab (763 REST APIs), Xbox CLI, Xbox Docs, and local GDK development — local-first stdio + BYO Cloudflare Worker.",
   "license": "MIT",
   "repository": {
     "type": "git",
-    "url": "https://github.com/0xBreadguy/xbox-mcp.git"
+    "url": "https://github.com/0xBreadguy/xbox-codemode.git"
   },
   "scripts": {
-    "compile:catalog": "pnpm --filter @xbox-mcp/spec run compile",
-    "build": "pnpm --filter @xbox-mcp/core build && pnpm --filter @xbox-mcp/providers build && pnpm --filter @xbox-mcp/sandbox-quickjs build && pnpm --filter xbox-mcp build",
+    "compile:catalog": "pnpm --filter @xbox-codemode/spec run compile",
+    "build": "pnpm --filter @xbox-codemode/core build && pnpm --filter @xbox-codemode/providers build && pnpm --filter @xbox-codemode/sandbox-quickjs build && pnpm --filter xbox-codemode build",
     "typecheck": "pnpm -r run typecheck",
     "test": "vitest run",
-    "check:core-neutral": "esbuild packages/core/src/index.ts --bundle --platform=neutral --format=esm --main-fields=module,main --outfile=/tmp/xbox-mcp-core-neutral.mjs && esbuild packages/providers/src/index.ts --bundle --platform=neutral --format=esm --main-fields=module,main --outfile=/tmp/xbox-mcp-providers-neutral.mjs",
-    "check:worker-dry-run": "pnpm --filter @xbox-mcp/worker run dry-run"
+    "check:core-neutral": "node -e \"const os=require('os'),path=require('path'),cp=require('child_process');const out=path.join(os.tmpdir(),'xbox-codemode-neutral');for(const e of ['packages/core/src/index.ts','packages/providers/src/index.ts']){cp.execFileSync(process.platform==='win32'?'npx.cmd':'npx',['esbuild',e,'--bundle','--platform=neutral','--format=esm','--main-fields=module,main','--outfile='+out+'-'+path.basename(path.dirname(path.dirname(e)))+'.mjs'],{stdio:'inherit'})}\"",
+    "check:worker-dry-run": "pnpm --filter @xbox-codemode/worker run dry-run"
   },
   "devDependencies": {
     "@modelcontextprotocol/sdk": "^1.12.1",
     "@types/node": "^22.10.0",
-    "@xbox-mcp/core": "workspace:*",
-    "@xbox-mcp/providers": "workspace:*",
-    "@xbox-mcp/sandbox-quickjs": "workspace:*",
+    "@xbox-codemode/core": "workspace:*",
+    "@xbox-codemode/providers": "workspace:*",
+    "@xbox-codemode/sandbox-quickjs": "workspace:*",
     "esbuild": "^0.25.0",
     "fflate": "^0.8.2",
     "tsup": "^8.4.0",

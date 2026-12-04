@@ -195,6 +195,26 @@ export interface XboxCliProvider {
   call(argv: string[], opts?: { bodyFileJson?: Record<string, unknown> }): Promise<unknown>;
 }
 
+export interface GameConfigIssue {
+  severity: "error" | "warning";
+  code: string;
+  message: string;
+  hresult?: string;
+}
+
+export interface GameConfigReport {
+  path: string;
+  identity?: { name?: string; publisher?: string; version?: string };
+  titleId?: string;
+  msaAppId?: string;
+  storeId?: string;
+  scid?: string;
+  displayName?: string;
+  executables: Array<{ name: string; targetDeviceFamily?: string; id?: string }>;
+  advancedUserModel?: boolean;
+  issues: GameConfigIssue[];
+}
+
 export interface GdkProvider {
   getStatus(): EnvSummary["gdk"];
   editions(): Promise<{ root?: string; pinned?: string; editions: string[]; latestHint?: string }>;
@@ -249,6 +269,7 @@ export interface GdkProvider {
   findSamples(opts: { query: string; platform?: "pc" | "console"; limit?: number }): Promise<
     Array<GdkSampleEntry & { localPath?: string; githubUrl: string }>
   >;
+  gameConfig?(opts?: { path?: string }): Promise<GameConfigReport>;
   buildPlan(opts: {
     solution: string;
     edition?: string;

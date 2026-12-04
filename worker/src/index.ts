@@ -1,12 +1,14 @@
 import { WebStandardStreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/webStandardStreamableHttp.js";
-import { createXboxMcpServer, XboxCatalog } from "@xbox-mcp/core";
-import { PlayFabHttpProvider, XboxDocsProvider } from "@xbox-mcp/providers";
+import { createXboxMcpServer, XboxCatalog } from "@xbox-codemode/core";
+import { PlayFabHttpProvider, XboxDocsProvider } from "@xbox-codemode/providers";
 import { DynamicWorkerExecutor, type WorkerLoaderBinding } from "./dynamic-executor.js";
 
 export interface WorkerEnv {
   /** Optional Cloudflare Dynamic Worker Loader binding (Paid plan, wrangler.codemode.jsonc). */
   LOADER?: WorkerLoaderBinding;
   /** Bearer token required on /mcp requests. Mandatory whenever PlayFab credentials are set. */
+  XBOX_CODEMODE_BEARER_TOKEN?: string;
+  /** Legacy alias for XBOX_CODEMODE_BEARER_TOKEN. */
   XBOX_MCP_BEARER_TOKEN?: string;
   /** Default PlayFab TitleId for this BYO Worker. */
   PLAYFAB_TITLE_ID?: string;
@@ -15,10 +17,16 @@ export interface WorkerEnv {
   /** PlayFab Title Entity Token (keep in Wrangler Secrets, never committed). */
   PLAYFAB_ENTITY_TOKEN?: string;
   /** Set to "1" to opt into mutating PlayFab operations (default: read-only). */
+  XBOX_CODEMODE_ALLOW_WRITES?: string;
+  /** Legacy alias for XBOX_CODEMODE_ALLOW_WRITES. */
   XBOX_MCP_ALLOW_WRITES?: string;
   /** Optional output token cap (default: 6000). */
+  XBOX_CODEMODE_MAX_TOKENS?: string;
+  /** Legacy alias for XBOX_CODEMODE_MAX_TOKENS. */
   XBOX_MCP_MAX_TOKENS?: string;
   /** Set to "1" to disable live docs.xbox.com fetching and use bundled index only. */
+  XBOX_CODEMODE_OFFLINE_DOCS_ONLY?: string;
+  /** Legacy alias for XBOX_CODEMODE_OFFLINE_DOCS_ONLY. */
   XBOX_MCP_OFFLINE_DOCS_ONLY?: string;
 }
 
@@ -44,7 +52,7 @@ function constantTimeEquals(a: string, b: string): boolean {
 
 function checkAuth(request: Request, env: WorkerEnv): Response | null {
   const hasPlayFabCreds = Boolean(env.PLAYFAB_SECRET_KEY || env.PLAYFAB_ENTITY_TOKEN);
-  const configuredToken = env.XBOX_MCP_BEARER_TOKEN?.trim();
+  const configuredToken = (env.XBOX_CODEMODE_BEARER_TOKEN ?? env.XBOX_MCP_BEARER_TOKEN)?.trim();
 
   // Fail closed if production PlayFab credentials exist without a bearer token protecting this URL.
   if (hasPlayFabCreds && !configuredToken) {
@@ -52,7 +60,7 @@ function checkAuth(request: Request, env: WorkerEnv): Response | null {
       {
         error: "MISCONFIGURED_AUTH",
         message:
-          "Refusing to serve PlayFab credentials without authentication. Set XBOX_MCP_BEARER_TOKEN via `wrangler secret put XBOX_MCP_BEARER_TOKEN`.",
+          "Refusing to serve PlayFab credentials without authentication. Set XBOX_CODEMODE_BEARER_TOKEN via `wrangler secret put XBOX_CODEMODE_BEARER_TOKEN`.",
       },
       503,
     );
@@ -106,11 +114,16 @@ export function createWorkerHandler(fetchOverride?: typeof fetch) {
 
       if (url.pathname === "/" && request.method === "GET") {
         return jsonResponse({
-          name: "xbox-mcp",
+          name: "xbox-codemode",
           mode,
           mcpEndpoint: "/mcp",
-          authRequired: Boolean(env.XBOX_MCP_BEARER_TOKEN || env.PLAYFAB_SECRET_KEY || env.PLAYFAB_ENTITY_TOKEN),
-          allowWrites: env.XBOX_MCP_ALLOW_WRITES === "1",
+          authRequired: Boolean(
+            env.XBOX_CODEMODE_BEARER_TOKEN ||
+              env.XBOX_MCP_BEARER_TOKEN ||
+              env.PLAYFAB_SECRET_KEY ||
+              env.PLAYFAB_ENTITY_TOKEN,
+          ),
+          allowWrites: (env.XBOX_CODEMODE_ALLOW_WRITES ?? env.XBOX_MCP_ALLOW_WRITES) === "1",
           catalog: SHARED_CATALOG.index.sources,
           note:
             mode === "worker-lite"
@@ -130,8 +143,8 @@ export function createWorkerHandler(fetchOverride?: typeof fetch) {
       const authFailure = checkAuth(request, env);
       if (authFailure) return authFailure;
 
-      const allowWrites = env.XBOX_MCP_ALLOW_WRITES === "1";
-      const parsedMax = Number(env.XBOX_MCP_MAX_TOKENS ?? 6000);
+      const allowWrites = (env.XBOX_CODEMODE_ALLOW_WRITES ?? env.XBOX_MCP_ALLOW_WRITES) === "1";
+      const parsedMax = Number(env.XBOX_CODEMODE_MAX_TOKENS ?? env.XBOX_MCP_MAX_TOKENS ?? 6000);
       const maxTokens = Number.isFinite(parsedMax) && parsedMax >= 500 ? Math.min(parsedMax, 50_000) : 6000;
 
       const playfab = new PlayFabHttpProvider({
@@ -145,7 +158,7 @@ export function createWorkerHandler(fetchOverride?: typeof fetch) {
 
       const docs = new XboxDocsProvider({
         catalog: SHARED_CATALOG,
-        liveProxy: env.XBOX_MCP_OFFLINE_DOCS_ONLY !== "1",
+        liveProxy: (env.XBOX_CODEMODE_OFFLINE_DOCS_ONLY ?? env.XBOX_MCP_OFFLINE_DOCS_ONLY) !== "1",
         fetchImpl: fetchOverride,
       });
 

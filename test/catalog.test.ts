@@ -7,7 +7,7 @@ import {
   normalizeHResult,
   parseGdkPermissionedType,
   XboxCatalog,
-} from "@xbox-mcp/core";
+} from "@xbox-codemode/core";
 
 const GEN_DIR = resolve(process.cwd(), "packages/core/src/generated");
 
@@ -69,6 +69,10 @@ describe("Compiled Xbox & PlayFab catalog", () => {
     expect(sig).toContain("POST /Admin/GetTitleData");
     expect(sig).toContain("type Request =");
     expect(sig).toContain("type Response =");
+
+    const pubHits = catalog.find("certify", { in: ["publishing"], limit: 5 });
+    expect(pubHits.length).toBeGreaterThan(0);
+    expect(pubHits.every((h) => h.meta?.section === "publishing")).toBe(true);
   });
 
   it("normalizes and decodes public HRESULTs across hex and signed decimal", () => {
