@@ -243,3 +243,13 @@ pnpm run check:worker-dry-run # Verify wrangler deploy --dry-run bundle & gzip s
 pnpm run bench:tokens         # Reproduce the Code Mode vs naive PlayFab token benchmark table
 pnpm run test                 # Run full Vitest suite (catalog, sandbox DoS, mock GDK/CLI, stdio E2E, Worker)
 ```
+
+---
+
+## Glama MCP directory
+
+You can inspect the tools, quality score, and test the server online with [MCP Inspector](https://glama.ai/mcp/inspector) via its [Glama listing](https://glama.ai/mcp/servers/0xBreadguy/xbox-codemode):
+
+<a href="https://glama.ai/mcp/servers/0xBreadguy/xbox-codemode">
+  <img width="380" height="200" src="https://glama.ai/mcp/servers/0xBreadguy/xbox-codemode/badge" alt="xbox-codemode MCP server" />
+</a>
