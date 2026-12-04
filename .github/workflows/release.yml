@@ -32,17 +32,7 @@ jobs:
           pnpm run check:worker-dry-run
           pnpm run test
 
-      - name: Publish @xbox-codemode/core
-        run: pnpm --filter @xbox-codemode/core publish --access public --provenance --no-git-checks
-        env:
-          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
-
-      - name: Publish @xbox-codemode/providers
-        run: pnpm --filter @xbox-codemode/providers publish --access public --provenance --no-git-checks
-        env:
-          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
-
-      - name: Publish xbox-codemode CLI
+      - name: Publish xbox-codemode to npm
         run: pnpm --filter xbox-codemode publish --access public --provenance --no-git-checks
         env:
           NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}

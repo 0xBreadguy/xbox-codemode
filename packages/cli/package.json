@@ -23,11 +23,13 @@
   },
   "dependencies": {
     "@modelcontextprotocol/sdk": "^1.12.1",
-    "@xbox-codemode/core": "workspace:*",
-    "@xbox-codemode/providers": "workspace:*",
-    "@xbox-codemode/sandbox-quickjs": "workspace:*",
     "fflate": "^0.8.2",
     "quickjs-emscripten": "^0.31.0",
     "zod": "^3.24.2"
+  },
+  "devDependencies": {
+    "@xbox-codemode/core": "workspace:*",
+    "@xbox-codemode/providers": "workspace:*",
+    "@xbox-codemode/sandbox-quickjs": "workspace:*"
   }
 }
