@@ -3,6 +3,7 @@
   "private": true,
   "version": "0.1.0",
   "type": "module",
+  "packageManager": "pnpm@12.26.0",
   "description": "One-stop Code Mode MCP server for Xbox, PlayFab (763 REST APIs), Xbox CLI, Xbox Docs, and local GDK development — local-first stdio + BYO Cloudflare Worker.",
   "license": "MIT",
   "repository": {
