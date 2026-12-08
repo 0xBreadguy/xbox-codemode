@@ -8,6 +8,7 @@ const __dirname = dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = resolve(__dirname, "../../..");
 const CACHE_DIR = resolve(REPO_ROOT, ".cache/spec");
 const OUT_DIR = resolve(REPO_ROOT, "packages/core/src/generated");
+const CATALOG_VERSION = "1.0.0";
 
 export type PlayFabAuthMode = "secretKey" | "entityToken" | "sessionTicket" | "none";
 export type OperationEffect = "read" | "write" | "auth-token";
@@ -203,18 +204,33 @@ async function fetchTextCached(url: string, cacheKey: string, offline: boolean):
   if (offline && existsSync(cachePath)) {
     return readFileSync(cachePath, "utf8");
   }
-  const res = await fetch(url, {
-    headers: { "User-Agent": "xbox-mcp-spec-compiler/0.1.0" },
-  });
-  if (!res.ok) {
-    if (existsSync(cachePath)) {
-      return readFileSync(cachePath, "utf8");
+  const maxAttempts = 3;
+  let lastError: unknown;
+  for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+    try {
+      const res = await fetch(url, {
+        headers: { "User-Agent": "xbox-mcp-spec-compiler/0.1.0" },
+      });
+      if (res.ok) {
+        const text = await res.text();
+        writeFileSync(cachePath, text, "utf8");
+        return text;
+      }
+      lastError = new Error(`Failed to fetch ${url}: HTTP ${res.status}`);
+      if (res.status !== 429 && res.status < 500) {
+        break;
+      }
+    } catch (err) {
+      lastError = err;
     }
-    throw new Error(`Failed to fetch ${url}: HTTP ${res.status}`);
+    if (attempt < maxAttempts) {
+      await new Promise((r) => setTimeout(r, attempt * 1000));
+    }
   }
-  const text = await res.text();
-  writeFileSync(cachePath, text, "utf8");
-  return text;
+  if (existsSync(cachePath)) {
+    return readFileSync(cachePath, "utf8");
+  }
+  throw lastError instanceof Error ? lastError : new Error(`Failed to fetch ${url}`);
 }
 
 interface RawSwagger {
@@ -445,6 +461,24 @@ function parseGdkSamples(md: string): GdkSampleEntry[] {
   return samples;
 }
 
+export function resolveCompiledAt(
+  existingIndex: Partial<CatalogIndex> | null | undefined,
+  next: { version: string; playfabCommit: string; sha256: string },
+  now: () => string = () => new Date().toISOString(),
+): string {
+  if (
+    existingIndex &&
+    existingIndex.version === next.version &&
+    existingIndex.sources?.playfabCommit === next.playfabCommit &&
+    existingIndex.sources?.sha256 === next.sha256 &&
+    typeof existingIndex.compiledAt === "string" &&
+    existingIndex.compiledAt.length > 0
+  ) {
+    return existingIndex.compiledAt;
+  }
+  return now();
+}
+
 async function main(): Promise<void> {
   const offline = process.argv.includes("--offline");
   console.error(`[spec] Compiling Xbox + PlayFab catalog (offline=${offline})...`);
@@ -609,9 +643,23 @@ async function main(): Promise<void> {
     .update(schemasJson)
     .digest("hex");
 
+  const indexPath = resolve(OUT_DIR, "catalog-index.json");
+  let existingIndex: Partial<CatalogIndex> | null = null;
+  if (existsSync(indexPath)) {
+    try {
+      existingIndex = JSON.parse(readFileSync(indexPath, "utf8")) as Partial<CatalogIndex>;
+    } catch {
+      existingIndex = null;
+    }
+  }
+
   const index: CatalogIndex = {
-    version: "1.0.0",
-    compiledAt: new Date().toISOString(),
+    version: CATALOG_VERSION,
+    compiledAt: resolveCompiledAt(existingIndex, {
+      version: CATALOG_VERSION,
+      playfabCommit,
+      sha256: preHash,
+    }),
     sources: {
       playfabCommit,
       playfabSpecCount: swaggerFiles.length,
@@ -629,7 +677,7 @@ async function main(): Promise<void> {
 
   mkdirSync(OUT_DIR, { recursive: true });
   const indexJson = JSON.stringify(index);
-  writeFileSync(resolve(OUT_DIR, "catalog-index.json"), indexJson, "utf8");
+  writeFileSync(indexPath, indexJson, "utf8");
   writeFileSync(resolve(OUT_DIR, "catalog-schemas.json"), schemasJson, "utf8");
 
   const indexGz = gzipSync(indexJson).byteLength;
@@ -652,7 +700,13 @@ async function main(): Promise<void> {
   );
 }
 
-main().catch((err) => {
-  console.error(err);
-  process.exit(1);
-});
+const isMain =
+  typeof process.argv[1] === "string" &&
+  resolve(process.argv[1]) === resolve(fileURLToPath(import.meta.url));
+
+if (isMain) {
+  main().catch((err) => {
+    console.error(err);
+    process.exit(1);
+  });
+}

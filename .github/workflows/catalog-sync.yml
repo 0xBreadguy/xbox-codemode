@@ -10,6 +10,10 @@ permissions:
   contents: write
   pull-requests: write
 
+concurrency:
+  group: catalog-sync
+  cancel-in-progress: false
+
 jobs:
   sync:
     runs-on: ubuntu-latest
@@ -47,20 +51,26 @@ jobs:
           pnpm run check:worker-dry-run
           pnpm run test
 
-      - name: Open catalog update PR
+      - name: Open or update catalog sync PR
         if: steps.diff.outputs.changed == 'true'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          BRANCH="chore/catalog-sync-$(date -u +%Y%m%d)"
+          BRANCH="chore/catalog-sync"
           git config user.name "github-actions[bot]"
           git config user.email "github-actions[bot]@users.noreply.github.com"
-          git checkout -b "$BRANCH"
+          git checkout -B "$BRANCH"
           git add packages/core/src/generated
           git commit -m "chore(catalog): sync upstream PlayFab specs, Xbox docs & GDK samples"
-          git push "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" "HEAD:refs/heads/$BRANCH"
-          gh pr create \
-            --title "chore(catalog): weekly upstream PlayFab & Xbox docs sync" \
-            --body "Automated weekly catalog recompilation from \`PlayFab/API_Specs\`, \`docs.xbox.com\`, and \`microsoft/Xbox-GDK-Samples\`. All build, typecheck, neutral-bundle, Worker dry-run, and Vitest checks passed." \
-            --base main \
-            --head "$BRANCH"
+          git push --force "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" "HEAD:refs/heads/$BRANCH"
+          EXISTING_PR="$(gh pr list --repo "$GITHUB_REPOSITORY" --base main --head "$BRANCH" --state open --json number --jq '.[0].number // empty')"
+          if [ -n "$EXISTING_PR" ]; then
+            echo "Updated existing catalog sync PR #$EXISTING_PR"
+          else
+            gh pr create \
+              --repo "$GITHUB_REPOSITORY" \
+              --title "chore(catalog): weekly upstream PlayFab & Xbox docs sync" \
+              --body "Automated weekly catalog recompilation from \`PlayFab/API_Specs\`, \`docs.xbox.com\`, and \`microsoft/Xbox-GDK-Samples\`. All build, typecheck, neutral-bundle, Worker dry-run, and Vitest checks passed." \
+              --base main \
+              --head "$BRANCH"
+          fi

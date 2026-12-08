@@ -9,6 +9,7 @@ import {
   redactSecrets,
   XboxCatalog,
 } from "@xbox-codemode/core";
+import { resolveCompiledAt } from "../packages/spec/src/compile.js";
 
 const GEN_DIR = resolve(process.cwd(), "packages/core/src/generated");
 
@@ -120,5 +121,35 @@ describe("Compiled Xbox & PlayFab catalog", () => {
     expect(
       parseGdkPermissionedType("---\npermissioned-type: public\npermissioned-type: secret\n---\nBody"),
     ).toBeNull();
+  });
+
+  it("preserves compiledAt when catalog content and commit are unchanged", () => {
+    const existing = {
+      version: "1.0.0",
+      compiledAt: "2026-12-04T03:05:45.224Z",
+      sources: {
+        playfabCommit: "abc123",
+        playfabSpecCount: 20,
+        playfabOpCount: 763,
+        docsCount: 717,
+        cliCommandCount: 18,
+        gdkSampleCount: 145,
+        sha256: "deadbeef",
+      },
+    };
+    const fresh = () => "2026-12-07T22:37:19.072Z";
+
+    expect(resolveCompiledAt(existing, { version: "1.0.0", playfabCommit: "abc123", sha256: "deadbeef" }, fresh)).toBe(
+      "2026-12-04T03:05:45.224Z",
+    );
+    expect(resolveCompiledAt(existing, { version: "1.0.0", playfabCommit: "abc123", sha256: "cafebabe" }, fresh)).toBe(
+      "2026-12-07T22:37:19.072Z",
+    );
+    expect(resolveCompiledAt(existing, { version: "1.0.0", playfabCommit: "def456", sha256: "deadbeef" }, fresh)).toBe(
+      "2026-12-07T22:37:19.072Z",
+    );
+    expect(resolveCompiledAt(null, { version: "1.0.0", playfabCommit: "abc123", sha256: "deadbeef" }, fresh)).toBe(
+      "2026-12-07T22:37:19.072Z",
+    );
   });
 });
